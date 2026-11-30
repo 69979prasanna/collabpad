@@ -36,12 +36,14 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
    - Out-of-order delivery tolerance via an automatic pending operation dependency buffer.
    - Complete snapshot serialization (`DocumentSnapshot.hpp`) preserving full CRDT metadata (CharIds, parent IDs, values, and Lamport clocks).
 
-2. **WebSocket Server (`server/`)**:
-   - Native C++ single-threaded `select()`-based event loop using Windows Sockets (`ws2_32`).
-   - Implements full RFC 6455 handshake, frame masking/unmasking, and room isolation (`DocumentHub`).
+2. **WebSocket Server (`server_py/`, Python)**:
+   - Single-threaded `asyncio` server built on the `websockets` library (`server_py/main.py`).
+   - Python port of the RGA engine (`crdt.py`) that produces byte-identical snapshots to the C++ engine, plus room isolation and presence (`hub.py`).
+   - Same JSON wire protocol as before, so the React client is unchanged.
    - Tracks session lifecycle with immediate leave/offline event broadcasts on client disconnect.
+   - The original C++ server (`server/`, Winsock2 + hand-rolled RFC 6455) is still in the tree and builds as `build/collabpad_server.exe`.
 
-3. **Persistence Engine (`server/DocumentRepository.hpp`, `server/FileRepository.cpp`)**:
+3. **Persistence Engine (`server_py/repository.py`, `server_py/snapshot.py`)**:
    - Clean repository abstraction with `save`, `load`, `exists`, and `listDocuments`.
    - `FileRepository` provides safe file I/O with atomic temporary-file writes (`.tmp` to `.json` replace) to prevent data corruption during fast concurrent operations.
    - Durable restart recovery: documents are safely reloaded into memory when clients rejoin after a server reboot.
@@ -63,7 +65,7 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
 
 - **Operating System**: Windows 10/11
 - **C++ Toolchain**: MinGW GCC 6.3.0+ & CMake 3.15+
-- **Python**: Python 3.7+ with `websockets` (`pip install websockets`)
+- **Python**: Python 3.9+ with `websockets` 13+ (`pip install -r server_py/requirements.txt`)
 - **Node.js**: Node.js 18+ and npm
 
 ---
@@ -106,8 +108,9 @@ This builds:
 #### Phase 3 Server Test
 Start the server in one window:
 ```powershell
-.\build\collabpad_server.exe 8080
+python server_py/main.py 8080
 ```
+*(Optional second argument: data directory, default `data/documents`.)*
 Run the test in a second window:
 ```powershell
 python tests/test_server.py 8080

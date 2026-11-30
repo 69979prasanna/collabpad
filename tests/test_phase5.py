@@ -41,7 +41,12 @@ except ImportError:
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8095
 URI = f"ws://127.0.0.1:{PORT}"
 TEST_DATA_DIR = os.path.join(os.getcwd(), "data", "test_phase5")
-SERVER_EXE = os.path.join(os.getcwd(), "build", "collabpad_server.exe")
+# Server under test: the Python server by default. Set COLLABPAD_SERVER=cpp to
+# run the suite against the legacy build/collabpad_server.exe instead.
+if os.environ.get("COLLABPAD_SERVER", "python").lower() == "cpp":
+    SERVER_CMD = [os.path.join(os.getcwd(), "build", "collabpad_server.exe")]
+else:
+    SERVER_CMD = [sys.executable, os.path.join(os.getcwd(), "server_py", "main.py")]
 
 PASS = "\033[32mPASS\033[0m"
 FAIL = "\033[31mFAIL\033[0m"
@@ -62,7 +67,7 @@ async def try_recv(ws, timeout=1.5):
         return None
 
 def start_server_process(data_dir=TEST_DATA_DIR):
-    cmd = [SERVER_EXE, str(PORT), data_dir]
+    cmd = SERVER_CMD + [str(PORT), data_dir]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.8)  # Give Winsock time to bind
     return proc

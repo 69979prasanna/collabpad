@@ -107,7 +107,7 @@ async def run_tests():
             if attempt == 4:
                 print(f"FATAL: Cannot connect to server at {URI}: {e}")
                 print("Make sure the server is running first:")
-                print(f"  .\\build\\collabpad_server.exe {PORT}")
+                print(f"  python server_py\\main.py {PORT}")
                 sys.exit(1)
             await asyncio.sleep(0.5)
 

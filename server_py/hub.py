@@ -1,0 +1,190 @@
+"""
+server_py/hub.py
+----------------
+Document rooms, presence and CRDT persistence (port of server/DocumentHub.cpp).
+
+Everything runs on one asyncio event loop, so like the C++ select() loop it
+needs no locking. Each op is applied to the room's server replica (site 0) and
+persisted immediately, matching the current C++ behaviour.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+from websockets import broadcast as ws_broadcast
+
+from crdt import CharId, DeletionOp, DocumentSnapshot, InsertionOp, Replica, as_char_id, _as_uint
+from repository import FileRepository
+from snapshot import dumps
+
+
+@dataclass
+class Session:
+    id: int
+    ws: object  # websockets ServerConnection
+    doc_id: str = ""
+    site_id: int = 0
+    name: str = ""
+
+
+@dataclass
+class CollaboratorInfo:
+    session_id: int
+    site_id: int
+    name: str
+    color: str = "#6366f1"
+    status: str = "online"
+
+
+@dataclass
+class DocumentRoom:
+    doc_id: str
+    title: str
+    replica: Replica
+    sessions: Dict[int, Session] = field(default_factory=dict)
+    collaborators: Dict[int, CollaboratorInfo] = field(default_factory=dict)
+    is_dirty: bool = False
+
+
+class DocumentHub:
+    def __init__(self, repository: Optional[FileRepository] = None):
+        self.repository = repository
+        self.rooms: Dict[str, DocumentRoom] = {}
+
+    # -- rooms ------------------------------------------------------------
+    def _get_or_create_room(self, doc_id: str) -> DocumentRoom:
+        room = self.rooms.get(doc_id)
+        if room is not None:
+            return room
+
+        room = DocumentRoom(doc_id=doc_id, title=doc_id, replica=Replica(0))
+        repo = self.repository
+        if repo is not None:
+            if repo.exists(doc_id):
+                snap = repo.load(doc_id)
+                if snap is not None:
+                    room.replica.load_snapshot(snap)
+                    room.title = snap.title or doc_id
+                    print(f'[Hub] Restored document "{doc_id}" with {len(snap.characters)} '
+                          "characters from storage.", flush=True)
+            else:
+                repo.save(room.replica.create_snapshot(doc_id, room.title))
+                print(f'[Hub] Created new persistent document room "{doc_id}".', flush=True)
+
+        self.rooms[doc_id] = room
+        return room
+
+    def join(self, doc_id: str, session: Session) -> DocumentSnapshot:
+        room = self._get_or_create_room(doc_id)
+        room.sessions[session.id] = session
+        if session.site_id != 0:
+            room.collaborators[session.id] = CollaboratorInfo(
+                session_id=session.id,
+                site_id=session.site_id,
+                name=session.name or f"User {session.site_id}",
+            )
+        print(f'[Hub] Session {session.id} joined document "{doc_id}". '
+              f"Subscribers now: {len(room.sessions)}", flush=True)
+        return room.replica.create_snapshot(room.doc_id, room.title)
+
+    def leave(self, doc_id: str, session_id: int) -> None:
+        room = self.rooms.get(doc_id)
+        if room is None:
+            return
+
+        info = room.collaborators.pop(session_id, None)
+        if info is not None:
+            self.broadcast(doc_id, session_id, dumps({
+                "type": "presence",
+                "docId": doc_id,
+                "siteId": info.site_id,
+                "name": info.name,
+                "status": "offline",
+                "event": "leave",
+            }))
+
+        room.sessions.pop(session_id, None)
+        print(f'[Hub] Session {session_id} left document "{doc_id}". '
+              f"Subscribers remaining: {len(room.sessions)}", flush=True)
+
+        if room.is_dirty and self.repository is not None:
+            self.save_document(doc_id)
+
+    # -- messages ---------------------------------------------------------
+    def broadcast(self, doc_id: str, sender_id: int, raw: str, msg: Optional[dict] = None) -> None:
+        """Relay `raw` unchanged to every other session in the room. `msg` is the
+        parsed form; ops update the server replica, presence updates status."""
+        room = self.rooms.get(doc_id)
+        if room is None:
+            return
+
+        if msg is not None:
+            mtype = msg.get("type")
+            if mtype == "op":
+                self._apply_op(room, msg)
+            elif mtype == "presence":
+                info = room.collaborators.get(sender_id)
+                status = msg.get("status")
+                if info is not None and status in ("editing", "idle"):
+                    info.status = status
+
+        targets = [s.ws for sid, s in room.sessions.items() if sid != sender_id]
+        if targets:
+            ws_broadcast(targets, raw)  # skips connections that are not open
+
+    def _apply_op(self, room: DocumentRoom, msg: dict) -> None:
+        op = msg.get("op")
+        if not isinstance(op, dict):
+            return
+
+        if "targetId" in op or op.get("type") == "delete":
+            if "targetId" not in op:
+                return
+            target = as_char_id(op.get("targetId"))
+            op_site = _as_uint(op.get("siteId")) or _as_uint(msg.get("siteId"))
+            op_clock = _as_uint(op.get("clock")) or target.clock
+            if target.clock > 0:
+                room.replica.apply_delete(DeletionOp(target, op_site, op_clock))
+                self._persist(room, "delete")
+            return
+
+        if "id" not in op or "afterId" not in op:
+            return
+        cid = as_char_id(op.get("id"))
+        after = as_char_id(op.get("afterId"))
+        value = op.get("value")
+        if cid.clock > 0 and isinstance(value, str) and value and value[0] != "\0":
+            room.replica.apply_operation(InsertionOp(cid, after, value[0]))
+            self._persist(room, "edit")
+
+    def _persist(self, room: DocumentRoom, what: str) -> None:
+        room.is_dirty = True
+        if self.repository is None:
+            return
+        if not self.repository.save(room.replica.create_snapshot(room.doc_id, room.title)):
+            print(f'[Hub] WARNING: Failed to persist {what} to document "{room.doc_id}"', flush=True)
+        room.is_dirty = False
+
+    # -- persistence helpers ----------------------------------------------
+    def get_snapshot(self, doc_id: str) -> DocumentSnapshot:
+        room = self._get_or_create_room(doc_id)
+        return room.replica.create_snapshot(room.doc_id, room.title)
+
+    def save_document(self, doc_id: str) -> bool:
+        room = self.rooms.get(doc_id)
+        if self.repository is None or room is None:
+            return False
+        ok = self.repository.save(room.replica.create_snapshot(doc_id, room.title))
+        if ok:
+            room.is_dirty = False
+        return ok
+
+    def flush_all(self) -> None:
+        for doc_id, room in list(self.rooms.items()):
+            if room.is_dirty:
+                self.save_document(doc_id)
+
+    def get_collaborators(self, doc_id: str) -> List[CollaboratorInfo]:
+        room = self.rooms.get(doc_id)
+        return list(room.collaborators.values()) if room else []
