@@ -23,6 +23,7 @@ export function useCollabSocket({
   userName = 'Collaborator',
   onRemoteOp,
   onSync,
+  onSiteIdAssigned,
 }) {
   const [connectionStatus, setConnectionStatus] = useState('connecting'); // 'connecting' | 'online' | 'offline'
   const [sessionId, setSessionId] = useState(null);
@@ -44,8 +45,20 @@ export function useCollabSocket({
   const onSyncRef = useRef(onSync);
   onSyncRef.current = onSync;
 
+  const onSiteIdAssignedRef = useRef(onSiteIdAssigned);
+  onSiteIdAssignedRef.current = onSiteIdAssigned;
+
   // Pick deterministic color based on siteId
   const userColor = COLLAB_COLORS[(siteId || 1) % COLLAB_COLORS.length];
+
+  // The server may assign a different siteId on join. The connection effect
+  // reads identity through refs so adopting it does not tear down the socket.
+  const siteIdRef = useRef(siteId);
+  siteIdRef.current = siteId;
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
+  const userColorRef = useRef(userColor);
+  userColorRef.current = userColor;
 
   const logActivity = useCallback((message, type = 'info') => {
     setActivityFeed(prev => [
@@ -141,22 +154,13 @@ export function useCollabSocket({
           setConnectionStatus('online');
           backoffDelayRef.current = 1000; // Reset backoff on successful connection
 
-          // Send join message per protocol
+          // Send join message per protocol (presence follows once the server
+          // has confirmed which siteId this client must use)
           ws.send(JSON.stringify({
             type: 'join',
             docId,
-            siteId,
-            name: userName,
-          }));
-
-          // Announce presence
-          ws.send(JSON.stringify({
-            type: 'presence',
-            docId,
-            siteId,
-            name: userName,
-            color: userColor,
-            status: 'online',
+            siteId: siteIdRef.current,
+            name: userNameRef.current,
           }));
 
           logActivity(`Connected to room "${docId}"`, 'connect');
@@ -170,6 +174,22 @@ export function useCollabSocket({
             if (data.type === 'joined') {
               setSessionId(data.sessionId);
               console.log(`[WebSocket] Successfully joined room "${data.docId}" (Session #${data.sessionId})`);
+
+              // Adopt the server-assigned siteId before loading state or sending
+              // anything, so this client's character ids can never collide.
+              let mySiteId = siteIdRef.current;
+              let myName = userNameRef.current;
+              let myColor = userColorRef.current;
+              if (Number.isInteger(data.siteId) && data.siteId > 0 && data.siteId !== mySiteId) {
+                mySiteId = data.siteId;
+                myName = `Engineer-${mySiteId}`;
+                myColor = COLLAB_COLORS[mySiteId % COLLAB_COLORS.length];
+                siteIdRef.current = mySiteId;
+                userNameRef.current = myName;
+                userColorRef.current = myColor;
+                if (onSiteIdAssignedRef.current) onSiteIdAssignedRef.current(mySiteId);
+                logActivity(`Assigned Site #${mySiteId} by server`, 'connect');
+              }
 
               // Load persistent document snapshot if present
               if (data.snapshot && onSyncRef.current) {
@@ -186,20 +206,30 @@ export function useCollabSocket({
                 }
                 logActivity('Synchronized offline edits with room', 'sync');
               }
+
+              // Announce presence under the confirmed identity
+              ws.send(JSON.stringify({
+                type: 'presence',
+                docId,
+                siteId: mySiteId,
+                name: myName,
+                color: myColor,
+                status: 'online',
+              }));
             } else if (data.type === 'sync') {
               if (data.docId === docId && data.snapshot && onSyncRef.current) {
                 onSyncRef.current(data.snapshot);
                 logActivity('Synchronized latest document state from room', 'sync');
               }
             } else if (data.type === 'op') {
-              if (data.docId === docId && data.siteId !== siteId) {
+              if (data.docId === docId && data.siteId !== siteIdRef.current) {
                 if (onRemoteOpRef.current) {
                   onRemoteOpRef.current(data.op, data.siteId);
                 }
                 logActivity(`Received edit from Site #${data.siteId}`, 'edit');
               }
             } else if (data.type === 'cursor') {
-              if (data.docId === docId && data.siteId !== siteId) {
+              if (data.docId === docId && data.siteId !== siteIdRef.current) {
                 setRemoteCursors(prev => ({
                   ...prev,
                   [data.siteId]: {
@@ -231,7 +261,7 @@ export function useCollabSocket({
                 });
               }
             } else if (data.type === 'presence') {
-              if (data.docId === docId && data.siteId !== siteId) {
+              if (data.docId === docId && data.siteId !== siteIdRef.current) {
                 if (data.status === 'offline' || data.event === 'leave') {
                   // Collaborator disconnected or left room
                   setCollaborators(prev => prev.filter(c => c.siteId !== data.siteId));
@@ -288,9 +318,9 @@ export function useCollabSocket({
       send({
         type: 'presence',
         docId,
-        siteId,
-        name: userName,
-        color: userColor,
+        siteId: siteIdRef.current,
+        name: userNameRef.current,
+        color: userColorRef.current,
         status: 'online',
       });
     }, 8000);
@@ -315,7 +345,7 @@ export function useCollabSocket({
         wsRef.current.close();
       }
     };
-  }, [serverUrl, docId, siteId, userName, userColor, send, logActivity]);
+  }, [serverUrl, docId, send, logActivity]);
 
   return {
     connectionStatus,

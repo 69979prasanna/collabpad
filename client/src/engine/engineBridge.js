@@ -188,11 +188,31 @@ export class EngineBridge {
     if (typeof window !== 'undefined' && window.CollabPadWasm) {
       try {
         const mod = await window.CollabPadWasm();
+        this.wasmModule = mod;
         this.wasmInstance = new mod.Replica(this.siteId);
         this.isWasmActive = true;
         console.log('[EngineBridge] Initialized native C++ WebAssembly Replica for site', this.siteId);
       } catch (err) {
         console.warn('[EngineBridge] Could not instantiate WASM module, fallback active:', err);
+      }
+    }
+  }
+
+  /**
+   * Switch to a server-assigned siteId. Called right after join, before this
+   * replica creates any further local ids. The WASM Replica's siteId is fixed
+   * at construction, so it is rebuilt for the new id.
+   */
+  setSiteId(siteId) {
+    if (siteId === this.siteId) return;
+    this.siteId = siteId;
+    if (this.wasmModule) {
+      try {
+        this.wasmInstance = new this.wasmModule.Replica(siteId);
+      } catch (err) {
+        console.warn('[EngineBridge] Could not rebuild WASM Replica, fallback active:', err);
+        this.wasmInstance = null;
+        this.isWasmActive = false;
       }
     }
   }

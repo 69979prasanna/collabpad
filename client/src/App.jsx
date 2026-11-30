@@ -45,7 +45,8 @@ function saveDocuments(docs) {
   }
 }
 
-// Generate or retrieve siteId unique to this browser tab session
+// Provisional siteId for this tab. The server assigns the authoritative,
+// collision-free id on join (see onSiteIdAssigned), which is then remembered here.
 function getOrCreateSiteId() {
   const stored = sessionStorage.getItem('collabpad_site_id');
   if (stored) return parseInt(stored, 10);
@@ -74,8 +75,10 @@ function getInitialTheme() {
 }
 
 export default function App() {
-  const [siteId] = useState(getOrCreateSiteId);
-  const [userName] = useState(`Engineer-${siteId}`);
+  const [siteId, setSiteId] = useState(getOrCreateSiteId);
+  const userName = `Engineer-${siteId}`;
+  const siteIdRef = useRef(siteId);
+  siteIdRef.current = siteId;
   const [activeDocId, setActiveDocId] = useState(getInitialRoom);
   const [theme, setTheme] = useState(getInitialTheme);
   const [persistenceError, setPersistenceError] = useState(null);
@@ -156,11 +159,25 @@ export default function App() {
 
   // Initialize engine for active document
   useEffect(() => {
-    const bridge = new EngineBridge(siteId);
+    const bridge = new EngineBridge(siteIdRef.current);
     engineRef.current = bridge;
     setText(bridge.getText());
     setPendingCount(bridge.sequence ? bridge.sequence.size() : 0);
-  }, [siteId, activeDocId]);
+    // siteId is read via ref: a server-assigned id is applied to the live engine
+    // (handleSiteIdAssigned) instead of rebuilding it and losing loaded state.
+  }, [activeDocId]);
+
+  // Server assigned this tab a collision-free siteId on join
+  const handleSiteIdAssigned = useCallback((newSiteId) => {
+    try {
+      sessionStorage.setItem('collabpad_site_id', String(newSiteId));
+    } catch {
+      // storage unavailable: the server will assign an id again next time
+    }
+    siteIdRef.current = newSiteId;
+    if (engineRef.current) engineRef.current.setSiteId(newSiteId);
+    setSiteId(newSiteId);
+  }, []);
 
   // Handler for incoming remote operations
   const handleRemoteOp = useCallback((rawOp, remoteSiteId) => {
@@ -220,6 +237,7 @@ export default function App() {
     userName,
     onRemoteOp: handleRemoteOp,
     onSync: handleSync,
+    onSiteIdAssigned: handleSiteIdAssigned,
   });
 
   // Local text modification handler: converts textarea changes into RGA operations

@@ -1,14 +1,14 @@
 """
 server_py/main.py
 -----------------
-CollabPad real-time server in Python (replaces build/collabpad_server.exe).
+CollabPad real-time server in Python (replaced the former C++ server).
 
 Usage:
     python server_py/main.py [port] [dataDir]
 
 Defaults: port 8080, dataDir data/documents. Same JSON wire protocol as the
-C++ server (join / joined / op / cursor / presence / sync_req / load / sync /
-save / saved), so the React client and the tests work unchanged.
+former C++ server (join / joined / op / cursor / presence / sync_req / load / sync /
+save / saved). `joined` also carries the server-assigned `siteId`.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from websockets.exceptions import ConnectionClosed
 
 from hub import DocumentHub, Session
 from repository import FileRepository
+from site_ids import SiteIdAllocator
 from snapshot import dumps, snapshot_to_dict
 
 MAX_FRAME_BYTES = 1024 * 1024  # same 1 MiB limit as the C++ server
@@ -35,8 +36,9 @@ def log(msg: str) -> None:
 
 
 class CollabServer:
-    def __init__(self, hub: DocumentHub):
+    def __init__(self, hub: DocumentHub, site_ids: SiteIdAllocator):
         self.hub = hub
+        self.site_ids = site_ids
 
     async def handler(self, ws) -> None:
         session = Session(id=next(_session_ids), ws=ws)
@@ -52,6 +54,7 @@ class CollabServer:
             if session.doc_id:
                 self.hub.leave(session.doc_id, session.id)
                 session.doc_id = ""
+            self.site_ids.release_session(session.id)
             log(f"[Session {session.id}] Closed.")
 
     async def handle_message(self, session: Session, raw: str) -> None:
@@ -103,9 +106,13 @@ class CollabServer:
             return
 
         try:
-            site_id = max(0, int(msg.get("siteId") or 0))
+            requested = max(0, int(msg.get("siteId") or 0))
         except (TypeError, ValueError):
-            site_id = 0
+            requested = 0
+        # The server is the authority on site ids, so live clients never collide.
+        site_id = self.site_ids.acquire(session.id, requested)
+        if site_id != requested:
+            log(f"[Session {session.id}] Assigned site id {site_id} (requested {requested}).")
         name = msg.get("name")
         session.site_id = site_id
         session.name = name if isinstance(name, str) and name else f"User {site_id}"
@@ -119,6 +126,7 @@ class CollabServer:
             "type": "joined",
             "docId": doc_id,
             "sessionId": session.id,
+            "siteId": site_id,
             "title": snap.title,
             "clock": snap.clock,
             "snapshot": snapshot_to_dict(snap),
@@ -128,7 +136,7 @@ class CollabServer:
 
 async def run(port: int, data_dir: str) -> None:
     hub = DocumentHub(FileRepository(data_dir))
-    server = CollabServer(hub)
+    server = CollabServer(hub, SiteIdAllocator(data_dir))
     try:
         async with serve(server.handler, "0.0.0.0", port, max_size=MAX_FRAME_BYTES) as ws_server:
             log(f"[Server] Listening on port {port} ...")
