@@ -1,0 +1,117 @@
+name: CI
+
+# Runs on every pull request into staging or main, and on pushes to them.
+# Flow: feature branch -> PR into staging -> PR staging -> main.
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: server_py/requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r server_py/requirements.txt
+
+      - name: Byte-compile server
+        run: python -m compileall -q server_py
+
+      # These suites start and stop their own server with a scratch data dir.
+      - name: Persistence, presence and recovery (test_phase5)
+        run: python tests/test_phase5.py 8095
+
+      - name: Deletion and tombstones (test_deletion)
+        run: python tests/test_deletion.py 8096
+
+      - name: Server-assigned site ids (test_site_ids)
+        run: python tests/test_site_ids.py 8097
+
+      # These suites expect a running server; give it a throwaway data dir.
+      - name: Routing and end-to-end collaboration (test_server, test_collab_e2e)
+        run: |
+          data_dir="$RUNNER_TEMP/collabpad-data"
+          python server_py/main.py 8099 "$data_dir" > "$RUNNER_TEMP/server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            python -c "import socket; socket.create_connection(('127.0.0.1', 8099), 0.2)" 2>/dev/null && break
+            sleep 0.2
+          done
+          python tests/test_server.py 8099
+          python tests/test_collab_e2e.py 8099
+
+      - name: Server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/server.log" 2>/dev/null || true
+
+  client:
+    name: Client build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+  core:
+    name: C++ CRDT core demos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # No CMAKE_BUILD_TYPE: keeps assert() active, which the demos rely on.
+      - name: Configure
+        run: cmake -S . -B build
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run demos
+        run: |
+          ./build/collabpad_demo
+          ./build/collabpad_phase2_demo
+          ./build/collabpad_phase6_demo
