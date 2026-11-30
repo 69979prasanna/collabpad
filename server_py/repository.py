@@ -1,7 +1,7 @@
 """
 server_py/repository.py
 -----------------------
-File-backed document repository (port of server/FileRepository.cpp).
+File-backed document repository (ported from the former C++ FileRepository).
 One <docId>.json per document under a base directory, written atomically via
 a temporary file + os.replace.
 """

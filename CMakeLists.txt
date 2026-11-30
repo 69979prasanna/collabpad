@@ -23,28 +23,8 @@ target_link_libraries(collabpad_phase2_demo PRIVATE collabpad_core)
 add_executable(collabpad_phase6_demo core/tests/phase6_demo.cpp)
 target_link_libraries(collabpad_phase6_demo PRIVATE collabpad_core)
 
-# -------------------------------------------------------------------------
-# Phase 3: WebSocket server
-#
-# Dependencies:
-#   ws2_32  — Windows Sockets 2 (part of MinGW, no separate install needed)
-#
-# The server implements the WebSocket RFC 6455 handshake and framing itself
-# using only Winsock2, so no third-party WebSocket library is required.
-# -------------------------------------------------------------------------
-add_executable(collabpad_server
-    server/main.cpp
-    server/WebSocketServer.cpp
-    server/Session.cpp
-    server/DocumentHub.cpp
-    server/FileRepository.cpp
-)
-target_include_directories(collabpad_server PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/server
-    ${CMAKE_CURRENT_SOURCE_DIR}/core/include
-)
-# ws2_32 provides WSAStartup, socket, select, send, recv, etc.
-target_link_libraries(collabpad_server PRIVATE ws2_32)
+# The real-time WebSocket server is the Python app in server_py/
+# (python server_py/main.py [port] [dataDir]).
 
 # Optional WebAssembly target when configured with emcmake
 if(EMSCRIPTEN)

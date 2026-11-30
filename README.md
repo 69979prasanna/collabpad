@@ -1,6 +1,6 @@
 # CollabPad — Real-Time Collaborative Workspace
 
-CollabPad is a high-performance, real-time collaborative code and text editor built with a C++ Conflict-Free Replicated Data Type (CRDT) engine, a custom native WebSocket server (RFC 6455 via Winsock2), durable document persistence, live room presence, and a modern React/Vite web application.
+CollabPad is a high-performance, real-time collaborative code and text editor built on an RGA Conflict-Free Replicated Data Type (CRDT) engine (C++ core for WebAssembly, ported to Python for the server), a Python asyncio WebSocket server, durable document persistence, live room presence, and a modern React/Vite web application.
 
 ---
 
@@ -15,14 +15,14 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
                                         |  WebSocket (RFC 6455 JSON Framing)
                                         v
 +-------------------------------------------------------------------------------+
-|                       CollabPad Native WebSocket Server                       |
-|           (C++17, Winsock2 select() Event Loop, Room Isolation)               |
+|                     CollabPad WebSocket Server (Python)                       |
+|          (asyncio + websockets, Single Event Loop, Room Isolation)            |
 |            (Session Lifecycle, Ephemeral Presence & Cursor Router)            |
 +-------------------+-----------------------------------+-----------------------+
                     |                                   |
                     v Operation Relay                   v Snapshot State
 +---------------------------------------+   +-----------------------------------+
-|        C++ CRDT Engine (Core)         |   |    Document Persistence Layer     |
+|   RGA CRDT Engine (server_py/crdt.py) |   |    Document Persistence Layer     |
 | (RGA Sequence, Lamport Timestamps,    |   | (DocumentRepository Abstraction,  |
 |  Pending Dependency Buffer, Snapshot) |   |  FileRepository Atomic JSON I/O)  |
 +---------------------------------------+   +-----------------------------------+
@@ -41,7 +41,6 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
    - Python port of the RGA engine (`crdt.py`) that produces byte-identical snapshots to the C++ engine, plus room isolation and presence (`hub.py`).
    - Same JSON wire protocol as before, so the React client is unchanged.
    - Tracks session lifecycle with immediate leave/offline event broadcasts on client disconnect.
-   - The original C++ server (`server/`, Winsock2 + hand-rolled RFC 6455) is still in the tree and builds as `build/collabpad_server.exe`.
 
 3. **Persistence Engine (`server_py/repository.py`, `server_py/snapshot.py`)**:
    - Clean repository abstraction with `save`, `load`, `exists`, and `listDocuments`.
@@ -83,7 +82,6 @@ cmake --build build
 This builds:
 - `build/collabpad_demo.exe` (Phase 1 index-based CRDT demo)
 - `build/collabpad_phase2_demo.exe` (Phase 2 RGA concurrent engine demo)
-- `build/collabpad_server.exe` (Phase 3–5 native WebSocket server with persistence)
 
 ---
 

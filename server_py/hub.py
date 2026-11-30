@@ -1,7 +1,7 @@
 """
 server_py/hub.py
 ----------------
-Document rooms, presence and CRDT persistence (port of server/DocumentHub.cpp).
+Document rooms, presence and CRDT persistence (ported from the former C++ DocumentHub).
 
 Everything runs on one asyncio event loop, so like the C++ select() loop it
 needs no locking. Each op is applied to the room's server replica (site 0) and
