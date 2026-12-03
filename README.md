@@ -103,39 +103,18 @@ This builds:
 
 ### 3. Run Automated Test Suites
 
-#### Phase 3 Server Test
-Start the server in one window:
-```powershell
-python server_py/main.py 8080
-```
-*(Optional second argument: data directory, default `data/documents`.)*
-Run the test in a second window:
-```powershell
-python tests/test_server.py 8080
-```
-*Verifies client connections, room routing, non-echo broadcasting, room isolation, and disconnect recovery.*
+Three layers (details in [tests/README.md](tests/README.md)); CI runs all of them on every PR into `staging` and `main`.
 
-#### Phase 4 End-to-End Collaboration Test
 ```powershell
-python tests/test_collab_e2e.py 8080
+python -m pip install -r requirements-dev.txt
+python -m pytest -m unit        # server unit tests (engine, storage, site ids, hub with fakes)
+python -m pytest -m api         # WebSocket protocol tests against a real in-process server
+cd client
+npm test                        # client engine unit tests (shared RGA vectors)
+npx playwright install chromium # once
+npm run test:e2e                # end-to-end: real browser, real app, real server
 ```
-*Verifies multi-client concurrent typing, cursor position broadcasting, presence tracking, and room boundaries.*
-
-#### Phase 5 Persistence, Presence, and Session Recovery Test
-```powershell
-python tests/test_phase5.py 8095
-```
-*Autonomously launches and verifies:*
-1. Creating and saving documents with stable IDs.
-2. Loading saved document snapshots.
-3. Server restart and document recovery.
-4. Two clients concurrently editing the same room.
-5. Strict room isolation between different document IDs.
-6. Live presence join and immediate leave/offline event broadcast on disconnect.
-7. Cursor position delivery scoped to active rooms.
-8. Client disconnection, reconnection, and missed-operation recovery.
-9. Duplicate and out-of-order operation idempotency.
-10. Deterministic RGA replica convergence (`(clock, siteId)` ordering).
+*No test touches `data/documents`; servers under test use temporary data directories.*
 
 ---
 

@@ -10,7 +10,7 @@ persisted immediately, matching the current C++ behaviour.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from websockets import broadcast as ws_broadcast
 
@@ -48,8 +48,11 @@ class DocumentRoom:
 
 
 class DocumentHub:
-    def __init__(self, repository: Optional[FileRepository] = None):
+    def __init__(self, repository: Optional[FileRepository] = None,
+                 send_many: Callable[[Iterable[object], str], None] = ws_broadcast):
+        # send_many delivers one message to many connections; tests pass a fake.
         self.repository = repository
+        self.send_many = send_many
         self.rooms: Dict[str, DocumentRoom] = {}
 
     # -- rooms ------------------------------------------------------------
@@ -131,7 +134,7 @@ class DocumentHub:
 
         targets = [s.ws for sid, s in room.sessions.items() if sid != sender_id]
         if targets:
-            ws_broadcast(targets, raw)  # skips connections that are not open
+            self.send_many(targets, raw)  # skips connections that are not open
 
     def _apply_op(self, room: DocumentRoom, msg: dict) -> None:
         op = msg.get("op")

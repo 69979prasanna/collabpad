@@ -134,16 +134,26 @@ class CollabServer:
         log(f'[Session {session.id}] Joined doc "{doc_id}" (Site #{site_id}, name: "{session.name}")')
 
 
-async def run(port: int, data_dir: str) -> None:
-    hub = DocumentHub(FileRepository(data_dir))
-    server = CollabServer(hub, SiteIdAllocator(data_dir))
+def create_app(data_dir: str, repository=None) -> CollabServer:
+    """Wire up the server. Tests pass a fake repository or a temp data_dir."""
+    hub = DocumentHub(repository if repository is not None else FileRepository(data_dir))
+    return CollabServer(hub, SiteIdAllocator(data_dir))
+
+
+async def start(app: CollabServer, host: str = "127.0.0.1", port: int = 0):
+    """Start listening and return the websockets Server (port 0 = any free port)."""
+    return await serve(app.handler, host, port, max_size=MAX_FRAME_BYTES)
+
+
+async def run(port: int, data_dir: str, host: str = "0.0.0.0") -> None:
+    app = create_app(data_dir)
     try:
-        async with serve(server.handler, "0.0.0.0", port, max_size=MAX_FRAME_BYTES) as ws_server:
+        async with await start(app, host, port) as ws_server:
             log(f"[Server] Listening on port {port} ...")
             log("[Server] Press Ctrl+C to stop.")
             await ws_server.serve_forever()
     finally:
-        hub.flush_all()
+        app.hub.flush_all()
         log("[Main] Server exited cleanly.")
 
 
