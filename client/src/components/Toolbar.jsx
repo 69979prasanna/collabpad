@@ -3,7 +3,6 @@ import React, { useState } from 'react';
 import {
   Share2,
   Users,
-  FileCode2,
   Copy,
   Check,
   Sun,
@@ -13,7 +12,6 @@ import {
   PanelRightClose,
   PanelRight,
 } from 'lucide-react';
-import { Cube3D } from './Background3D';
 
 export function Toolbar({
   docTitle,
@@ -60,9 +58,7 @@ export function Toolbar({
         )}
 
         <div className="app-brand" title="CollabPad — Deterministic CRDT Workspace">
-          <Cube3D className="brand-icon">
-            <FileCode2 size={15} />
-          </Cube3D>
+          <img className="brand-logo" src="/logo-64.png" alt="" width="30" height="30" />
           <span className="brand-text">CollabPad</span>
         </div>
 

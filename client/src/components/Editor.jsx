@@ -1,6 +1,5 @@
 // client/src/components/Editor.jsx
 import React, { useRef, useMemo } from 'react';
-import { Cube3D } from './Background3D';
 
 export function Editor({
   text,
@@ -116,7 +115,7 @@ export function Editor({
             <div className="hero-visual">
               <div className="hero-orbit hero-orbit-1" />
               <div className="hero-orbit hero-orbit-2" />
-              <Cube3D className="editor-empty-cube" />
+              <img className="editor-empty-logo" src="/logo-192.png" alt="" width="104" height="104" />
             </div>
           </div>
         )}

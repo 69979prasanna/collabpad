@@ -322,22 +322,16 @@ html, body {
   flex-shrink: 0;
 }
 
-.brand-icon {
+.brand-logo {
   width: 30px;
   height: 30px;
-  background: linear-gradient(135deg, var(--accent-primary), var(--color-info));
-  border-radius: var(--radius-sm);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  box-shadow: var(--shadow-sm);
   flex-shrink: 0;
+  display: block;
   transition: transform var(--transition-fast);
 }
 
-.app-brand:hover .brand-icon {
-  transform: scale(1.04);
+.app-brand:hover .brand-logo {
+  transform: scale(1.06);
 }
 
 .brand-text {
@@ -1274,70 +1268,6 @@ html, body {
   to   { transform: rotateX(340deg) rotateY(360deg) rotateZ(8deg); }
 }
 
-/* ---------- Reusable 3D cube (brand mark & empty state) ---------- */
-.cube3d {
-  --cube-size: 28px;
-  width: var(--cube-size);
-  height: var(--cube-size);
-  perspective: 420px;
-  flex-shrink: 0;
-}
-
-.cube3d-inner {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transform-style: preserve-3d;
-  animation: cube-wobble 6s ease-in-out infinite alternate;
-}
-
-.cube3d-face {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: var(--accent-gradient);
-}
-
-.cube3d-face.front  { transform: translateZ(calc(var(--cube-size) / 2)); }
-.cube3d-face.back   { transform: rotateY(180deg) translateZ(calc(var(--cube-size) / 2)); }
-.cube3d-face.right  { transform: rotateY(90deg) translateZ(calc(var(--cube-size) / 2)); filter: brightness(0.78); }
-.cube3d-face.left   { transform: rotateY(-90deg) translateZ(calc(var(--cube-size) / 2)); filter: brightness(0.78); }
-.cube3d-face.top    { transform: rotateX(90deg) translateZ(calc(var(--cube-size) / 2)); filter: brightness(1.15); }
-.cube3d-face.bottom { transform: rotateX(-90deg) translateZ(calc(var(--cube-size) / 2)); filter: brightness(0.6); }
-
-@keyframes cube-wobble {
-  from { transform: rotateX(-16deg) rotateY(-28deg); }
-  to   { transform: rotateX(-22deg) rotateY(28deg); }
-}
-
-@keyframes cube-spin {
-  from { transform: rotateX(-18deg) rotateY(0deg); }
-  to   { transform: rotateX(-18deg) rotateY(360deg); }
-}
-
-/* Brand mark: the cube replaces the old flat gradient tile */
-.brand-icon.cube3d {
-  --cube-size: 26px;
-  width: var(--cube-size);
-  height: var(--cube-size);
-  background: none;
-  box-shadow: none;
-  border-radius: 0;
-}
-
-.app-brand:hover .brand-icon.cube3d {
-  transform: none;
-}
-
-.app-brand:hover .cube3d-inner {
-  animation: cube-spin 1.1s cubic-bezier(0.5, 0, 0.3, 1) 1;
-}
-
 .brand-text {
   background: var(--accent-gradient);
   -webkit-background-clip: text;
@@ -1641,7 +1571,7 @@ html, body {
   line-height: 1.5;
 }
 
-/* 3D "product shot": glowing cube inside tilted orbit rings */
+/* 3D "product shot": the logo floating inside tilted orbit rings */
 .hero-visual {
   position: relative;
   width: 220px;
@@ -1690,19 +1620,12 @@ html, body {
   to   { transform: rotateY(68deg) rotateZ(-360deg); }
 }
 
-.editor-empty-cube {
-  --cube-size: 78px;
+.editor-empty-logo {
   position: relative;
+  width: 104px;
+  height: 104px;
   animation: float-bob 4.5s ease-in-out infinite;
   filter: drop-shadow(0 24px 22px var(--hero-glow));
-}
-
-.editor-empty-cube .cube3d-inner {
-  animation: cube-spin 12s linear infinite;
-}
-
-.editor-empty-cube .cube3d-face {
-  border-radius: 12px;
 }
 
 /* Narrow editor (sidebars open or small window): hide the visual, keep the type */
@@ -1868,12 +1791,6 @@ html, body {
 
   .bg-cube-1 {
     display: none;
-  }
-}
-
-@media (max-width: 599px) {
-  .brand-icon.cube3d {
-    --cube-size: 24px;
   }
 }
 
@@ -2045,18 +1962,6 @@ html, body {
   -webkit-background-clip: border-box;
   background-clip: border-box;
   color: var(--wordmark);
-}
-
-/* Cube = glossy midnight object with cobalt faces and a lime glyph */
-.cube3d-face {
-  background: var(--accent-gradient);
-  border-color: rgba(212, 255, 36, 0.35);
-  color: var(--brand-lime);
-}
-
-.cube3d-face.front,
-.cube3d-face.back {
-  background: linear-gradient(150deg, #0B1E45 0%, #1558C9 100%);
 }
 
 /* Lime pill buttons with micro uppercase labels */
@@ -2237,7 +2142,7 @@ html, body {
     inset: -4px;
   }
 
-  .brand-icon {
+  .brand-logo {
     width: 26px;
     height: 26px;
   }
