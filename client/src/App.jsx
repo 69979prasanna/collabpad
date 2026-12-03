@@ -231,7 +231,8 @@ export default function App() {
     sendOperation,
     sendCursor,
   } = useCollabSocket({
-    serverUrl: 'ws://127.0.0.1:8080',
+    // Overridable at build/dev time (e.g. the E2E tests point at their own server).
+    serverUrl: import.meta.env.VITE_WS_URL || 'ws://127.0.0.1:8080',
     docId: activeDocId,
     siteId,
     userName,

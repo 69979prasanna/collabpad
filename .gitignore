@@ -11,3 +11,13 @@ client/dist/
 
 # Storage data
 data/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Test output
+client/test-results/
+client/playwright-report/

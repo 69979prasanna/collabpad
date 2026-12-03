@@ -104,6 +104,7 @@ export class Sequence {
       for (let i = 0; i < this.elements.length; ++i) {
         if (this.elements[i].id.equals(afterId)) {
           parentIdx = i + 1;
+          found = true;
           break;
         }
       }
