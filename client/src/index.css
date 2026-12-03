@@ -759,12 +759,6 @@ html, body {
   white-space: nowrap;
 }
 
-.engine-pill.wasm {
-  background: var(--color-success-subtle);
-  color: var(--color-success-text);
-  border: 1px solid var(--color-success-border);
-}
-
 .engine-pill.relay {
   background: var(--color-info-subtle);
   color: var(--color-info-text);

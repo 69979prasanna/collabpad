@@ -122,22 +122,3 @@ jobs:
             client/test-results
           retention-days: 7
 
-  core:
-    name: C++ CRDT core demos
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      # No CMAKE_BUILD_TYPE: keeps assert() active, which the demos rely on.
-      - name: Configure
-        run: cmake -S . -B build
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Run demos
-        run: |
-          ./build/collabpad_demo
-          ./build/collabpad_phase2_demo
-          ./build/collabpad_phase6_demo

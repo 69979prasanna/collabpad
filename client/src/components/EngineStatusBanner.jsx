@@ -1,18 +1,16 @@
-// client/src/components/WasmStatusBanner.jsx
+// client/src/components/EngineStatusBanner.jsx
 import React from 'react';
 import { Cpu, Layers, GitBranch } from 'lucide-react';
 
-export function WasmStatusBanner({ isWasmActive, pendingCount, charCount }) {
+export function EngineStatusBanner({ pendingCount, charCount }) {
   return (
     <div className="engine-banner">
       <div className="engine-banner-left">
         {/* Engine Type Pill */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Cpu size={14} color={isWasmActive ? 'var(--color-success)' : 'var(--accent-primary)'} />
+          <Cpu size={14} color="var(--accent-primary)" />
           <span className="engine-banner-label">Engine:</span>
-          <span className={`engine-pill ${isWasmActive ? 'wasm' : 'relay'}`}>
-            {isWasmActive ? 'C++ WebAssembly' : 'JS Protocol Relay'}
-          </span>
+          <span className="engine-pill relay">JavaScript RGA</span>
         </div>
 
         {/* Characters & Buffer Metrics */}

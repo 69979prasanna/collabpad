@@ -1,13 +1,11 @@
 """
 server_py/snapshot.py
 ---------------------
-DocumentSnapshot <-> JSON, wire-compatible with DocumentSnapshot::toJson /
-fromJson in core/include/collabpad/DocumentSnapshot.hpp.
+DocumentSnapshot <-> JSON (the on-disk and on-the-wire snapshot format).
 
-Uses a real JSON parser instead of the C++ hand-rolled scanner, so braces or
-quotes inside character values can never desynchronise parsing. strict=False
-accepts the raw control characters (e.g. NUL) that the C++ writer emits
-unescaped in older snapshot files.
+Uses a real JSON parser, so braces or quotes inside character values can never
+desynchronise parsing. strict=False accepts the raw control characters (e.g.
+NUL) that older snapshot files hold unescaped.
 """
 from __future__ import annotations
 

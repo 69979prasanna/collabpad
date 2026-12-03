@@ -1,14 +1,13 @@
 """
 server_py/main.py
 -----------------
-CollabPad real-time server in Python (replaced the former C++ server).
+CollabPad real-time WebSocket server.
 
 Usage:
     python server_py/main.py [port] [dataDir]
 
-Defaults: port 8080, dataDir data/documents. Same JSON wire protocol as the
-former C++ server (join / joined / op / cursor / presence / sync_req / load / sync /
-save / saved). `joined` also carries the server-assigned `siteId`.
+Defaults: port 8080, dataDir data/documents. JSON wire protocol:
+join / joined / op / cursor / presence / sync_req / load / sync / save / saved. `joined` also carries the server-assigned `siteId`.
 """
 from __future__ import annotations
 
@@ -26,7 +25,7 @@ from repository import FileRepository
 from site_ids import SiteIdAllocator
 from snapshot import dumps, snapshot_to_dict
 
-MAX_FRAME_BYTES = 1024 * 1024  # same 1 MiB limit as the C++ server
+MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB per WebSocket frame
 _DOC_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _session_ids = itertools.count(1)
 
