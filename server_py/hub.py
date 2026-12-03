@@ -1,11 +1,10 @@
 """
 server_py/hub.py
 ----------------
-Document rooms, presence and CRDT persistence (ported from the former C++ DocumentHub).
+Document rooms, presence and CRDT persistence.
 
-Everything runs on one asyncio event loop, so like the C++ select() loop it
-needs no locking. Each op is applied to the room's server replica (site 0) and
-persisted immediately, matching the current C++ behaviour.
+Everything runs on one asyncio event loop, so it needs no locking. Each op is
+applied to the room's server replica (site 0) and persisted immediately.
 """
 from __future__ import annotations
 

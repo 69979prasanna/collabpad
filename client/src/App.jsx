@@ -5,7 +5,7 @@ import { Sidebar } from './components/Sidebar';
 import { CollaboratorsPanel } from './components/CollaboratorsPanel';
 import { Editor } from './components/Editor';
 import { ShareModal } from './components/ShareModal';
-import { WasmStatusBanner } from './components/WasmStatusBanner';
+import { EngineStatusBanner } from './components/EngineStatusBanner';
 import { Background3D } from './components/Background3D';
 import { useCollabSocket } from './hooks/useCollabSocket';
 import { EngineBridge, CharId } from './engine/engineBridge';
@@ -460,8 +460,7 @@ export default function App() {
 
         {/* Center Workspace (Dominant Region) */}
         <main className="editor-workspace">
-          <WasmStatusBanner
-            isWasmActive={engineRef.current ? engineRef.current.isWasmActive : false}
+          <EngineStatusBanner
             pendingCount={engineRef.current ? engineRef.current.pendingOps.length : 0}
             charCount={text ? text.length : 0}
           />

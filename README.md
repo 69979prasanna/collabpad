@@ -1,6 +1,6 @@
 # CollabPad — Real-Time Collaborative Workspace
 
-CollabPad is a high-performance, real-time collaborative code and text editor built on an RGA Conflict-Free Replicated Data Type (CRDT) engine (C++ core for WebAssembly, ported to Python for the server), a Python asyncio WebSocket server, durable document persistence, live room presence, and a modern React/Vite web application.
+CollabPad is a high-performance, real-time collaborative code and text editor built entirely in Python and JavaScript: an RGA Conflict-Free Replicated Data Type (CRDT) engine (in both languages), a Python asyncio WebSocket server, durable document persistence, live room presence, and a modern React/Vite web application.
 
 ---
 
@@ -9,7 +9,7 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
 ```
 +-------------------------------------------------------------------------------+
 |                             CollabPad Web Client                              |
-|   (React 18 + Vite, Dual-Mode Engine Bridge, Real-time Cursors & Presence)    |
+|   (React 18 + Vite, JavaScript RGA Engine, Real-time Cursors & Presence)      |
 |   (Bounded Exponential Backoff Reconnection, Offline Op Outgoing Buffer)      |
 +---------------------------------------+---------------------------------------+
                                         |  WebSocket (RFC 6455 JSON Framing)
@@ -30,16 +30,17 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
 
 ### Components
 
-1. **Core CRDT Engine (`core/include/collabpad/`)**:
-   - Header-only C++ library implementing the Replicated Growable Array (RGA) CRDT.
+1. **CRDT Engine (`server_py/crdt.py` and `client/src/engine/engineBridge.js`)**:
+   - The Replicated Growable Array (RGA) CRDT, implemented once in Python (server) and once in JavaScript (browser).
    - Deterministic concurrency resolution based on `(clock, siteId)` ordering.
    - Out-of-order delivery tolerance via an automatic pending operation dependency buffer.
-   - Complete snapshot serialization (`DocumentSnapshot.hpp`) preserving full CRDT metadata (CharIds, parent IDs, values, and Lamport clocks).
+   - Complete snapshot serialization preserving full CRDT metadata (CharIds, parent IDs, values, and Lamport clocks).
+   - Shared test vectors (`tests/vectors/rga_vectors.json`) make sure both engines order text identically.
 
 2. **WebSocket Server (`server_py/`, Python)**:
    - Single-threaded `asyncio` server built on the `websockets` library (`server_py/main.py`).
-   - Python port of the RGA engine (`crdt.py`) that produces byte-identical snapshots to the C++ engine, plus room isolation and presence (`hub.py`).
-   - Same JSON wire protocol as before, so the React client is unchanged.
+   - Server replica of the RGA engine (`crdt.py`), plus room isolation and presence (`hub.py`).
+   - JSON wire protocol over WebSocket; the server assigns each tab a collision-free site ID.
    - Tracks session lifecycle with immediate leave/offline event broadcasts on client disconnect.
 
 3. **Persistence Engine (`server_py/repository.py`, `server_py/snapshot.py`)**:
@@ -54,16 +55,11 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
    - Multi-room and multi-document workspace management.
    - Bounded exponential backoff reconnection with offline edit buffering.
 
-5. **WebAssembly Integration (`wasm/`)**:
-   - Emscripten Embind bindings (`wasm/bindings.cpp`) exposing `Replica`, `Sequence`, `CharId`, and `InsertionOp`.
-   - Dual-mode frontend bridge that dynamically drives the compiled WebAssembly binary when present, with automatic zero-configuration JavaScript engine fallback.
-
 ---
 
 ## Prerequisites & Development Environment
 
-- **Operating System**: Windows 10/11
-- **C++ Toolchain**: MinGW GCC 6.3.0+ & CMake 3.15+
+- **Operating System**: Windows, macOS or Linux
 - **Python**: Python 3.9+ with `websockets` 13+ (`pip install -r server_py/requirements.txt`)
 - **Node.js**: Node.js 18+ and npm
 
@@ -71,37 +67,7 @@ CollabPad is a high-performance, real-time collaborative code and text editor bu
 
 ## Quick Start & Verification
 
-### 1. Build the Native Targets (C++)
-
-Open PowerShell in the repository root:
-```powershell
-cmake -S . -B build -G "MinGW Makefiles"
-cmake --build build
-```
-
-This builds:
-- `build/collabpad_demo.exe` (Phase 1 index-based CRDT demo)
-- `build/collabpad_phase2_demo.exe` (Phase 2 RGA concurrent engine demo)
-
----
-
-### 2. Run Verification Demos
-
-#### Phase 1 Demo
-```powershell
-.\build\collabpad_demo.exe
-```
-*Verifies basic replica synchronization and convergence.*
-
-#### Phase 2 Demo
-```powershell
-.\build\collabpad_phase2_demo.exe
-```
-*Verifies RGA concurrent insertions after identical parents and buffering of out-of-order operations.*
-
----
-
-### 3. Run Automated Test Suites
+### 1. Run Automated Test Suites
 
 Three layers (details in [tests/README.md](tests/README.md)); CI runs all of them on every PR into `staging` and `main`.
 
@@ -118,9 +84,14 @@ npm run test:e2e                # end-to-end: real browser, real app, real serve
 
 ---
 
-### 4. Run the Collaborative Web Client
+### 2. Run the Server and the Web Client
 
-In the `client/` directory:
+Start the server from the repository root:
+```powershell
+python server_py/main.py 8080
+```
+
+Then, in the `client/` directory:
 ```powershell
 cd client
 npm install
@@ -138,7 +109,7 @@ To test real-time collaboration:
 
 ---
 
-### 5. Architectural Boundaries & Offline Editing Limitations
+### 3. Architectural Boundaries & Offline Editing Limitations
 
 - **Durable Document Persistence**: Document state is saved to disk on every confirmed operation using atomic temporary-file writes (`FileRepository`). Storage failures are logged visibly to standard error rather than failing silently.
 - **Session Recovery & Missed Operations**: When a client reconnects, the server transmits the authoritative `DocumentSnapshot`. The client's CRDT engine idempotently merges any missing characters without duplicating nodes.

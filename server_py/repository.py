@@ -1,7 +1,7 @@
 """
 server_py/repository.py
 -----------------------
-File-backed document repository (ported from the former C++ FileRepository).
+File-backed document repository.
 One <docId>.json per document under a base directory, written atomically via
 a temporary file + os.replace.
 """
@@ -71,7 +71,7 @@ class FileRepository:
         if not raw:
             print(f"[FileRepository] WARNING: Document file is empty: {path}", flush=True)
             return None
-        # Older C++-written files may hold stray non-UTF-8 bytes; don't fail on them.
+        # Older snapshot files may hold stray non-UTF-8 bytes; don't fail on them.
         snap = snapshot_from_json(raw.decode("utf-8", errors="replace"))
         if snap is None:
             print(f"[FileRepository] ERROR: Corrupted or invalid JSON in {path}", flush=True)
