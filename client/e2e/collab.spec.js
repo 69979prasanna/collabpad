@@ -2,7 +2,25 @@
 // and each simulated user its own browser context (separate tab storage).
 import { test, expect } from '@playwright/test';
 
-const room = (testInfo) => `e2e-${testInfo.testId.slice(0, 10)}-${Date.now() % 100000}`;
+const WS_URL = `ws://127.0.0.1:${process.env.E2E_WS_PORT || '8181'}`;
+
+// Create a room on the server, as the app's "new document" button would.
+// A plain join of an unknown room is refused (#44), so tests create theirs first.
+function createRoom(roomId) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(WS_URL);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'join', docId: roomId, siteId: 0, create: true }));
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      ws.close();
+      if (msg.type === 'joined') resolve(roomId);
+      else reject(new Error(`could not create room ${roomId}: ${event.data}`));
+    };
+    ws.onerror = () => reject(new Error(`could not reach ${WS_URL}`));
+  });
+}
+
+const room = (testInfo) => createRoom(`e2e-${testInfo.testId.slice(0, 10)}-${Date.now() % 100000}`);
 
 async function openUser(browser, roomId) {
   const context = await browser.newContext();
@@ -25,13 +43,13 @@ async function placeCaret(editor, index) {
 }
 
 test('app loads and connects to the server', async ({ page }, testInfo) => {
-  await page.goto(`/?room=${room(testInfo)}`);
+  await page.goto(`/?room=${await room(testInfo)}`);
   await expect(page.getByLabel('Status: Connected')).toBeVisible();
   await expect(page.getByLabel('Code and text collaborative editor')).toHaveValue('');
 });
 
 test('two users see each other type, including edits in the middle', async ({ browser }, testInfo) => {
-  const id = room(testInfo);
+  const id = await room(testInfo);
   const ann = await openUser(browser, id);
   const bob = await openUser(browser, id);
 
@@ -55,7 +73,7 @@ test('two users see each other type, including edits in the middle', async ({ br
 });
 
 test('deletions sync between users', async ({ browser }, testInfo) => {
-  const id = room(testInfo);
+  const id = await room(testInfo);
   const ann = await openUser(browser, id);
   const bob = await openUser(browser, id);
 
@@ -70,7 +88,7 @@ test('deletions sync between users', async ({ browser }, testInfo) => {
 });
 
 test('each tab gets its own server-assigned site id', async ({ browser }, testInfo) => {
-  const id = room(testInfo);
+  const id = await room(testInfo);
   const ann = await openUser(browser, id);
   const bob = await openUser(browser, id);
   expect(await siteIdOf(ann.page)).not.toBe(await siteIdOf(bob.page));
@@ -79,7 +97,7 @@ test('each tab gets its own server-assigned site id', async ({ browser }, testIn
 });
 
 test('collaborators appear and disappear', async ({ browser }, testInfo) => {
-  const id = room(testInfo);
+  const id = await room(testInfo);
   const ann = await openUser(browser, id);
   const bob = await openUser(browser, id);
   const bobSite = await siteIdOf(bob.page);
@@ -93,7 +111,7 @@ test('collaborators appear and disappear', async ({ browser }, testInfo) => {
 });
 
 test('document is restored from the server after reload', async ({ browser }, testInfo) => {
-  const id = room(testInfo);
+  const id = await room(testInfo);
   const ann = await openUser(browser, id);
   await ann.editor.click();
   await ann.page.keyboard.type('persist me');
@@ -103,4 +121,54 @@ test('document is restored from the server after reload', async ({ browser }, te
   await expect(ann.page.getByLabel('Status: Connected')).toBeVisible();
   await expect(ann.page.getByLabel('Code and text collaborative editor')).toHaveValue('persist me');
   await ann.context.close();
+});
+
+test('joining an unknown room shows an error and stays in the current room', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  await ann.editor.click();
+  await ann.page.keyboard.type('still here');
+
+  await ann.page.getByRole('button', { name: 'Join Existing Room' }).click();
+  await ann.page.getByLabel('Enter Room ID to join').fill('no-such-room');
+  await ann.page.getByRole('button', { name: 'Join', exact: true }).click();
+
+  await expect(ann.page.getByRole('alert')).toContainText('Room "no-such-room" was not found');
+  await expect(ann.page).toHaveURL(new RegExp(`room=${id}$`));
+  await expect(ann.editor).toHaveValue('still here');
+  await expect(ann.page.locator('.sidebar-item-tag', { hasText: '#no-such-room' })).toHaveCount(0);
+  await ann.context.close();
+});
+
+test('an invalid room id is rejected before anything is sent', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  await ann.page.getByRole('button', { name: 'Join Existing Room' }).click();
+  await ann.page.getByLabel('Enter Room ID to join').fill('has space');
+  await ann.page.getByRole('button', { name: 'Join', exact: true }).click();
+  await expect(ann.page.getByRole('alert')).toContainText('not a valid room id');
+  await expect(ann.page).toHaveURL(new RegExp(`room=${id}$`));
+  await ann.context.close();
+});
+
+test('a shared link to an unknown room falls back with an error', async ({ page }) => {
+  await page.goto('/?room=typo-room-404');
+  await expect(page.getByRole('alert')).toContainText('Room "typo-room-404" was not found');
+  await expect(page).toHaveURL(/room=demo$/);
+  await expect(page.getByLabel('Status: Connected')).toBeVisible();
+});
+
+test('a new document can be created and then joined by another user', async ({ browser }) => {
+  const ann = await openUser(browser, await createRoom(`e2e-home-${Date.now() % 100000}`));
+  await ann.page.getByRole('button', { name: 'Create New Document' }).click();
+  await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
+  const newId = new URL(ann.page.url()).searchParams.get('room');
+  await expect(ann.page.locator('.sidebar-item-tag', { hasText: `#${newId}` })).toBeVisible();
+  await ann.editor.click();
+  await ann.page.keyboard.type('fresh');
+
+  const bob = await openUser(browser, newId);
+  await expect(bob.editor).toHaveValue('fresh');
+  await ann.context.close();
+  await bob.context.close();
 });

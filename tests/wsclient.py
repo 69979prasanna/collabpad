@@ -43,8 +43,10 @@ class Client:
         except asyncio.TimeoutError:
             return None
 
-    async def join(self, doc_id: str, site_id: int = 0, name: str = "tester") -> dict:
-        await self.send(type="join", docId=doc_id, siteId=site_id, name=name)
+    async def join(self, doc_id: str, site_id: int = 0, name: str = "tester",
+                   create: bool = True) -> dict:
+        """Join (by default creating) a room. Pass create=False for a plain join."""
+        await self.send(type="join", docId=doc_id, siteId=site_id, name=name, create=create)
         return await self.recv_type("joined")
 
     async def insert(self, doc_id, site, clock, after, value):

@@ -55,13 +55,37 @@ function getOrCreateSiteId() {
   return newId;
 }
 
-function getInitialRoom() {
+// Same rule as the server (server_py/main.py _DOC_ID).
+const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DEFAULT_ROOM = 'demo';
+
+function getRoomFromUrl() {
   try {
-    const urlParams = new URLSearchParams(window.location.search);
-    const room = urlParams.get('room');
-    if (room && room.trim()) return room.trim();
+    const room = new URLSearchParams(window.location.search).get('room');
+    return room && room.trim() ? room.trim() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function getInitialRoom() {
+  const room = getRoomFromUrl();
+  return room && ROOM_ID.test(room) ? room : DEFAULT_ROOM;
+}
+
+function setRoomInUrl(docId) {
+  try {
+    const url = new URL(window.location);
+    url.searchParams.set('room', docId);
+    window.history.pushState({}, '', url);
   } catch (e) {}
-  return 'demo';
+}
+
+// Unguessable id for a new room (#33 will move id generation to the server).
+function newRoomId() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return `doc-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function getInitialTheme() {
@@ -82,6 +106,17 @@ export default function App() {
   const [activeDocId, setActiveDocId] = useState(getInitialRoom);
   const [theme, setTheme] = useState(getInitialTheme);
   const [persistenceError, setPersistenceError] = useState(null);
+  const [roomError, setRoomError] = useState(() => {
+    const requested = getRoomFromUrl();
+    return requested && !ROOM_ID.test(requested)
+      ? `"${requested}" is not a valid room id, so you are in "${DEFAULT_ROOM}" instead.`
+      : null;
+  });
+  // Rooms this tab may create on join: ones it just made, and the built-in
+  // starter rooms. Every other room must already exist on the server (#44).
+  const roomsToCreateRef = useRef(new Set(DEFAULT_DOCUMENTS.map((d) => d.id)));
+  // Last room the server confirmed, to fall back to when a join is refused.
+  const lastJoinedRef = useRef(null);
 
   const [documents, setDocuments] = useState(loadSavedDocuments);
   const [isShareOpen, setIsShareOpen] = useState(false);
@@ -140,17 +175,34 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  // Ensure active room is tracked in documents list
-  useEffect(() => {
+  // Track a room in the documents list once the server has let us in
+  const handleJoined = useCallback((docId) => {
+    lastJoinedRef.current = docId;
+    roomsToCreateRef.current.delete(docId);
     setDocuments((prev) => {
-      const exists = prev.some((d) => d.id === activeDocId);
-      if (!exists) {
-        const updated = [...prev, { id: activeDocId, title: `Room #${activeDocId}` }];
-        saveDocuments(updated);
-        return updated;
-      }
-      return prev;
+      if (prev.some((d) => d.id === docId)) return prev;
+      const updated = [...prev, { id: docId, title: `Room #${docId}` }];
+      saveDocuments(updated);
+      return updated;
     });
+  }, []);
+
+  // The server refused the join: say why and go back to the last good room
+  const handleJoinError = useCallback((err) => {
+    const failedId = err.docId || activeDocId;
+    setRoomError(
+      err.code === 'room_not_found'
+        ? `Room "${failedId}" was not found. Check the id or ask for a new invite link.`
+        : err.message || 'Could not join that room.'
+    );
+    const fallback = lastJoinedRef.current && lastJoinedRef.current !== failedId
+      ? lastJoinedRef.current
+      : DEFAULT_ROOM;
+    if (fallback === DEFAULT_ROOM) roomsToCreateRef.current.add(DEFAULT_ROOM);
+    if (fallback !== failedId) {
+      setActiveDocId(fallback);
+      setRoomInUrl(fallback);
+    }
   }, [activeDocId]);
 
   // Reference to current CRDT engine
@@ -239,6 +291,9 @@ export default function App() {
     onRemoteOp: handleRemoteOp,
     onSync: handleSync,
     onSiteIdAssigned: handleSiteIdAssigned,
+    createRoom: roomsToCreateRef.current.has(activeDocId),
+    onJoined: handleJoined,
+    onJoinError: handleJoinError,
   });
 
   // Local text modification handler: converts textarea changes into RGA operations
@@ -343,15 +398,11 @@ export default function App() {
 
   const handleSelectDoc = useCallback((docId) => {
     setActiveDocId(docId);
-    try {
-      const url = new URL(window.location);
-      url.searchParams.set('room', docId);
-      window.history.pushState({}, '', url);
-    } catch (e) {}
+    setRoomInUrl(docId);
   }, []);
 
   const handleCreateDoc = useCallback(() => {
-    const newId = `doc-${Math.floor(Math.random() * 9000) + 1000}`;
+    const newId = newRoomId();
     const newTitle = `New Document ${newId}`;
     const newDoc = { id: newId, title: newTitle };
     const nextDocs = [...documents, newDoc];
@@ -362,36 +413,25 @@ export default function App() {
       return;
     }
     setPersistenceError(null);
+    setRoomError(null);
     setDocuments(nextDocs);
+    roomsToCreateRef.current.add(newId);
     setActiveDocId(newId);
-
-    try {
-      const url = new URL(window.location);
-      url.searchParams.set('room', newId);
-      window.history.pushState({}, '', url);
-    } catch (e) {}
+    setRoomInUrl(newId);
   }, [documents]);
 
+  // Join an existing room. It is added to the list only once the server
+  // confirms it exists (handleJoined); otherwise handleJoinError reports it.
   const handleJoinRoom = useCallback((roomId) => {
     const cleanId = (roomId || '').trim();
     if (!cleanId) return;
-
-    setDocuments((prev) => {
-      const exists = prev.some((d) => d.id === cleanId);
-      if (!exists) {
-        const next = [...prev, { id: cleanId, title: `Room #${cleanId}` }];
-        saveDocuments(next);
-        return next;
-      }
-      return prev;
-    });
-
+    if (!ROOM_ID.test(cleanId)) {
+      setRoomError(`"${cleanId}" is not a valid room id. Use 1-64 letters, digits, "-" or "_".`);
+      return;
+    }
+    setRoomError(null);
     setActiveDocId(cleanId);
-    try {
-      const url = new URL(window.location);
-      url.searchParams.set('room', cleanId);
-      window.history.pushState({}, '', url);
-    } catch (e) {}
+    setRoomInUrl(cleanId);
   }, []);
 
   const handleCloseDrawers = useCallback(() => {
@@ -429,6 +469,19 @@ export default function App() {
           <button
             className="btn btn-ghost btn-sm"
             onClick={() => setPersistenceError(null)}
+            style={{ color: 'inherit', padding: '2px 8px' }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {roomError && (
+        <div className="persistence-error-banner" role="alert">
+          <span>{roomError}</span>
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={() => setRoomError(null)}
             style={{ color: 'inherit', padding: '2px 8px' }}
           >
             Dismiss

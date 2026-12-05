@@ -86,8 +86,14 @@ async def test_legacy_snapshot_without_deletion_fields_loads(server):
     assert visible(await c.snapshot("doc-legacy")) == "OD"
 
 
-async def test_unknown_room_creates_an_empty_document(server):
-    """Current behaviour (see #44, which will change it)."""
+async def test_create_makes_an_empty_document(server):
     c = await server.client()
-    await c.join("brand-new")
+    await c.join("brand-new", create=True)
     assert read_doc(server, "brand-new")["characters"] == []
+
+
+async def test_plain_join_of_unknown_room_writes_no_file(server):
+    c = await server.client()
+    await c.send(type="join", docId="typo-room", siteId=0)
+    assert (await c.recv(2.0))["type"] == "error"
+    assert not os.path.exists(os.path.join(server.data_dir, "typo-room.json"))
