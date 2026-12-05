@@ -5,6 +5,7 @@ import json
 import pytest
 
 from fakes import FakeConnection, FakeRepository, recording_broadcast
+from crdt import DocumentSnapshot
 from hub import DocumentHub, Session
 
 
@@ -130,9 +131,16 @@ def test_failed_save_is_reported_not_raised(repo):
 
 # -- debounced saving (#4) ---------------------------------------------------
 
+def store_empty_room(repo, doc_id="room"):
+    """Store an empty document so the test joins an existing room (this works
+    whether or not a plain join may create rooms, see #44)."""
+    repo.save(DocumentSnapshot(doc_id, doc_id))
+
+
 async def test_burst_of_edits_is_saved_once(repo):
     hub = DocumentHub(repo, send_many=recording_broadcast, save_delay=0.05)
-    hub.join("room", session(1, 1000), create=True)
+    store_empty_room(repo)
+    hub.join("room", session(1, 1000))
     saves_before = repo.save_count
     after = (0, 0)
     for clock in range(1, 201):
@@ -146,7 +154,8 @@ async def test_burst_of_edits_is_saved_once(repo):
 
 async def test_last_user_leaving_saves_pending_edits_immediately(repo):
     hub = DocumentHub(repo, send_many=recording_broadcast, save_delay=60)
-    hub.join("room", session(1, 1000), create=True)
+    store_empty_room(repo)
+    hub.join("room", session(1, 1000))
     hub.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "A"))
     assert repo.visible_text("room") == ""
     hub.leave("room", 1)
@@ -156,7 +165,8 @@ async def test_last_user_leaving_saves_pending_edits_immediately(repo):
 
 async def test_flush_all_saves_pending_edits_on_shutdown(repo):
     hub = DocumentHub(repo, send_many=recording_broadcast, save_delay=60)
-    hub.join("room", session(1, 1000), create=True)
+    store_empty_room(repo)
+    hub.join("room", session(1, 1000))
     hub.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "B"))
     hub.flush_all()
     assert repo.visible_text("room") == "B"
