@@ -19,19 +19,3 @@ export function Background3D() {
     </div>
   );
 }
-
-// Small 3D cube used as the brand mark and the editor empty state.
-export function Cube3D({ className = '', children }) {
-  return (
-    <div className={`cube3d ${className}`} aria-hidden="true">
-      <div className="cube3d-inner">
-        <span className="cube3d-face front">{children}</span>
-        <span className="cube3d-face back">{children}</span>
-        <span className="cube3d-face right" />
-        <span className="cube3d-face left" />
-        <span className="cube3d-face top" />
-        <span className="cube3d-face bottom" />
-      </div>
-    </div>
-  );
-}
