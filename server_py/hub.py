@@ -4,10 +4,13 @@ server_py/hub.py
 Document rooms, presence and CRDT persistence.
 
 Everything runs on one asyncio event loop, so it needs no locking. Each op is
-applied to the room's server replica (site 0) and persisted immediately.
+applied to the room's server replica (site 0); changed rooms are saved at most
+once per `save_delay` seconds, and always when the last user leaves or the
+server shuts down.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
 
@@ -44,13 +47,19 @@ class DocumentRoom:
     sessions: Dict[int, Session] = field(default_factory=dict)
     collaborators: Dict[int, CollaboratorInfo] = field(default_factory=dict)
     is_dirty: bool = False
+    save_handle: Optional[asyncio.TimerHandle] = None  # pending debounced save
+
+
+DEFAULT_SAVE_DELAY = 0.5  # seconds; edits within this window share one disk write
 
 
 class DocumentHub:
     def __init__(self, repository: Optional[FileRepository] = None,
-                 send_many: Callable[[Iterable[object], str], None] = ws_broadcast):
+                 send_many: Callable[[Iterable[object], str], None] = ws_broadcast,
+                 save_delay: float = DEFAULT_SAVE_DELAY):
         # send_many delivers one message to many connections; tests pass a fake.
         self.repository = repository
+        self.save_delay = save_delay
         self.send_many = send_many
         self.rooms: Dict[str, DocumentRoom] = {}
 
@@ -170,12 +179,29 @@ class DocumentHub:
             self._persist(room, "edit")
 
     def _persist(self, room: DocumentRoom, what: str) -> None:
+        """Mark the room changed and save it soon. Edits arriving within
+        `save_delay` seconds share one disk write, so a burst of keystrokes (or
+        deleting a large selection) no longer rewrites the file once per
+        character and blocks the server (#4)."""
         room.is_dirty = True
         if self.repository is None:
             return
-        if not self.repository.save(room.replica.create_snapshot(room.doc_id, room.title)):
-            print(f'[Hub] WARNING: Failed to persist {what} to document "{room.doc_id}"', flush=True)
-        room.is_dirty = False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None  # no event loop (unit tests, scripts): save right away
+        if loop is None or self.save_delay <= 0:
+            self._flush_room(room.doc_id, what)
+        elif room.save_handle is None:
+            room.save_handle = loop.call_later(self.save_delay, self._flush_room, room.doc_id, what)
+
+    def _flush_room(self, doc_id: str, what: str = "edits") -> None:
+        room = self.rooms.get(doc_id)
+        if room is None:
+            return
+        room.save_handle = None
+        if room.is_dirty and not self.save_document(doc_id):
+            print(f'[Hub] WARNING: Failed to persist {what} to document "{doc_id}"', flush=True)
 
     # -- persistence helpers ----------------------------------------------
     def get_snapshot(self, doc_id: str) -> Optional[DocumentSnapshot]:
@@ -186,12 +212,16 @@ class DocumentHub:
         room = self.rooms.get(doc_id)
         if self.repository is None or room is None:
             return False
+        if room.save_handle is not None:  # saving now covers the pending save
+            room.save_handle.cancel()
+            room.save_handle = None
         ok = self.repository.save(room.replica.create_snapshot(doc_id, room.title))
         if ok:
             room.is_dirty = False
         return ok
 
     def flush_all(self) -> None:
+        """Save every room with unsaved edits (on shutdown)."""
         for doc_id, room in list(self.rooms.items()):
             if room.is_dirty:
                 self.save_document(doc_id)

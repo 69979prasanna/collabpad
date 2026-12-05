@@ -1,9 +1,11 @@
 """Unit tests for DocumentHub using a fake repository and fake connections."""
+import asyncio
 import json
 
 import pytest
 
 from fakes import FakeConnection, FakeRepository, recording_broadcast
+from crdt import DocumentSnapshot
 from hub import DocumentHub, Session
 
 
@@ -125,3 +127,46 @@ def test_failed_save_is_reported_not_raised(repo):
     h.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "x"))
     assert h.get_snapshot("room").get_text() == "x"  # in memory still correct
     assert failing.files == {}
+
+
+# -- debounced saving (#4) ---------------------------------------------------
+
+def store_empty_room(repo, doc_id="room"):
+    """Store an empty document so the test joins an existing room (this works
+    whether or not a plain join may create rooms, see #44)."""
+    repo.save(DocumentSnapshot(doc_id, doc_id))
+
+
+async def test_burst_of_edits_is_saved_once(repo):
+    hub = DocumentHub(repo, send_many=recording_broadcast, save_delay=0.05)
+    store_empty_room(repo)
+    hub.join("room", session(1, 1000))
+    saves_before = repo.save_count
+    after = (0, 0)
+    for clock in range(1, 201):
+        hub.broadcast("room", 1, *op_msg("room", 1000, clock, after, "x"))
+        after = (1000, clock)
+    assert repo.save_count == saves_before  # nothing written yet
+    await asyncio.sleep(0.15)
+    assert repo.save_count == saves_before + 1
+    assert repo.visible_text("room") == "x" * 200
+
+
+async def test_last_user_leaving_saves_pending_edits_immediately(repo):
+    hub = DocumentHub(repo, send_many=recording_broadcast, save_delay=60)
+    store_empty_room(repo)
+    hub.join("room", session(1, 1000))
+    hub.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "A"))
+    assert repo.visible_text("room") == ""
+    hub.leave("room", 1)
+    assert repo.visible_text("room") == "A"
+    assert hub.rooms["room"].save_handle is None  # pending timer cancelled
+
+
+async def test_flush_all_saves_pending_edits_on_shutdown(repo):
+    hub = DocumentHub(repo, send_many=recording_broadcast, save_delay=60)
+    store_empty_room(repo)
+    hub.join("room", session(1, 1000))
+    hub.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "B"))
+    hub.flush_all()
+    assert repo.visible_text("room") == "B"
