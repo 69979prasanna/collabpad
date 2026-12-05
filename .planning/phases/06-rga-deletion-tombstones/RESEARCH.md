@@ -1,5 +1,7 @@
 # Phase 6: RGA Deletion & Tombstone Tracking — Research & Technical Specification
 
+> **Historical document.** Written when the CollabPad engine and server were C++. The C++ code was removed in PR #46 (2026-12-03); Phase 6 deletion and tombstone support now lives in `server_py/crdt.py` and `client/src/engine/engineBridge.js`, covered by `tests/unit/test_crdt.py`, `tests/vectors/rga_vectors.json`, `tests/api/test_editing.py` and `tests/api/test_persistence.py`. File paths, C++ demos and test scripts named below no longer exist. Open follow-ups: #32, #10.
+
 ## Executive Summary
 This document provides the mathematical foundation, architectural analysis, component impact analysis, and migration design for implementing character deletions in CollabPad's Replicated Growable Array (RGA) CRDT engine.
 

@@ -1,5 +1,9 @@
 # Phase 7 Plan: Asynchronous & Debounced Disk Persistence
 
+> **Historical document.** Written when the CollabPad server was C++ (`DocumentHub.cpp`, Winsock2 `select()` loop). That server was replaced by Python on 2026-11-30 and all C++ was removed in PR #46. Phase 7 was implemented in Python by PR #61 in `server_py/hub.py`, tested by `tests/unit/test_hub.py` and `tests/api/test_persistence.py`.
+>
+> **How the implementation differs from this plan:** edits mark the room dirty and start one asyncio timer (`loop.call_later`, `save_delay` = 0.5 s) that saves everything since the first unsaved edit; there are no separate 1.0 s idle / 3.0 s maximum thresholds and no event-loop tick hook. Vacancy flush (last user leaves) and shutdown flush (`flush_all()` in `server_py/main.py`'s `finally`, not a Win32 console handler) are implemented as planned. A failed save keeps the room dirty and is retried on the next edit, leave, explicit save or shutdown, not on a periodic tick. The planned test scripts and the >200 ops/sec benchmark were not added; the PR measured 3,000 deletes in 0.4 s with one disk write. No WAL was built.
+
 ## Phase Overview
 - **Phase**: 07
 - **Name**: `asynchronous-debounced-persistence`

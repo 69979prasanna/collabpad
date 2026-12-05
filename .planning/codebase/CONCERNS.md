@@ -1,74 +1,80 @@
 # Technical Concerns & Future Considerations
 
+> Last mapped: 2026-12-05. Each concern is tracked as a GitHub issue; the issue is the source of truth for status and discussion.
+
 ## Technical Debt & Known Limitations
 
-This document tracks known limitations, performance bottlenecks, technical debt, and architectural risks identified across the CollabPad codebase.
+This document lists known limitations, performance bottlenecks, technical debt and risks in the current Python server and JavaScript client.
 
 ---
 
-## 1. Algorithmic Gaps (CRDT)
+## 1. CRDT
 
-### Missing Deletion Operations (Tombstones)
-- **Status**: Critical functional limitation.
-- **Current Behavior**: The core CRDT engine (`Sequence`, `Replica`, `DocumentSnapshot`, and `engineBridge.js`) only implements character insertions (`InsertionOp` / `insertAfter`). Text deletions (backspace, delete key, text highlighting + replacement) are not implemented.
-- **Risk**: Users can insert characters concurrently, but deleting characters does not synchronize through the CRDT; text replacements in `Editor.jsx` only produce insert operations for novel characters.
-- **Remediation**:
-  - Introduce `DeletionOp` with target `CharId`.
-  - Add `bool isDeleted{false}` (tombstone) flag to `Character` struct in `core/include/collabpad/Sequence.hpp`.
-  - Keep tombstones in the sequence tree for causal positioning, filtering them out only during `getText()` visual rendering.
-  - Implement periodic tombstone garbage collection / pruning protocol when all connected replicas confirm receipt.
+### Tombstones are never removed (#10, #32)
+- Deleted characters stay in the sequence (`is_deleted` / `isDeleted`) forever, are saved to disk and are sent to every client in each snapshot. Documents only grow, and "deleted" text is still readable by anyone in the room.
 
-### Single-Byte `char` vs. Multi-Byte UTF-8
-- **Current Behavior**: `Character.value` is declared as a C++ `char` (1 byte).
-- **Risk**: Multi-byte UTF-8 characters (e.g., accented characters, emojis, non-Latin scripts) require 2 to 4 bytes. Currently, each byte is stored as a distinct `Character` node with its own `CharId`. If two users concurrently type multi-byte characters at the same visual position, sibling interleaving could interleave raw bytes, corrupting the UTF-8 sequence.
-- **Remediation**: Expand `Character.value` to `std::string` or `uint32_t` (Unicode code point).
+### Unicode handling (#6)
+- Characters are stored one per node. The browser splits text into UTF-16 code units, while the Python server keeps the first code point of each `value`, so characters outside the Basic Multilingual Plane (e.g. emoji) are handled differently by each side.
+
+### JavaScript engine lookups are O(n) (#11)
+- `Sequence` in `engineBridge.js` scans its array for `contains`, `getParentId`, `markDeleted` etc. The Python engine already uses an id -> node dict.
+
+### Provisional site id before `joined` (#15)
+- `App.jsx` starts with a random 100-999 site id from `sessionStorage`; edits made before the server assigns the real id use that provisional id.
 
 ---
 
-## 2. Server Scalability & Performance Bottlenecks
+## 2. Server & Performance
 
-### Winsock2 `select()` and `FD_SETSIZE` Socket Limit
-- **Current Behavior**: The server uses a single-threaded event loop driven by `select()`. On Windows with MinGW, `winsock2.h` defaults `FD_SETSIZE` to 64 sockets.
-- **Risk**: The server cannot support more than 63 active client sessions simultaneously. Exceeding this limit will cause socket descriptor overflow or dropped connections.
-- **Remediation**:
-  - Short-term: Define `#define FD_SETSIZE 1024` before `#include <winsock2.h>`.
-  - Long-term: Transition to Windows I/O Completion Ports (IOCP) or `WSAEventSelect` for high-concurrency event-driven I/O.
+### One message per character (#4)
+- `App.jsx` sends one `op` per inserted or deleted character, so a paste or large delete produces many messages. Disk writes are now batched (at most one save per room per 0.5 s, PR #61), but the per-character network traffic remains.
 
-### Synchronous Disk Persistence on Every Single Operation
-- **Current Behavior**: In `DocumentHub::broadcast()`, whenever an incoming `"op"` message is received, `saveDocument(docId)` is called synchronously:
-  - Generates the complete JSON snapshot of the entire document.
-  - Writes to `<docId>.tmp`.
-  - Replaces `<docId>.json` via Win32 `MoveFileExA`.
-- **Risk**: During fast typing sessions with multiple collaborators (e.g. 5–10 users generating 50 operations/sec), the server performs 50 complete disk file rewrites and atomic renames per second on the single event loop thread. This can introduce noticeable frame processing latency.
-- **Remediation**:
-  - Implement an append-only operation log (WAL).
-  - Debounce snapshot flushing: Mark `isDirty = true` on operation and persist to disk periodically (e.g. every 2 seconds or after 100 operations).
+### Full snapshot on every join and reconnect (#9)
+- `joined` always carries the whole document, tombstones included.
+
+### Rooms never unloaded (#12)
+- `DocumentHub.rooms` keeps every opened room in memory for the life of the process.
+
+### Orphaned `.tmp` files and silent save failures (#13)
+- A failed save is logged on the server but the client is not told unless it sent an explicit `save`.
+
+### No rate limiting or resource limits (#17, #37)
+- Only the 1 MiB frame limit exists; there are no limits on connections, rooms, messages per second or files.
 
 ---
 
-## 3. Client & Frontend Architecture
+## 3. Client & Frontend
 
-### Granular Character Diffing on Paste
-- **Current Behavior**: `Editor.jsx` / `App.jsx` uses simple common-prefix/common-suffix string comparison. When large blocks of text are pasted (e.g. 500 lines of code), the client generates individual `localInsertAfter` calls in a tight loop and transmits hundreds of individual WebSocket packets.
-- **Risk**: Floods the WebSocket connection and triggers dozens of immediate disk writes on the server.
-- **Remediation**: Introduce a chunked operation payload (e.g. `type: "batch_op"` or string span insertion) that applies multiple contiguous characters in a single atomic network frame.
+### Server URL (#8)
+- The WebSocket URL comes from `VITE_WS_URL`, falling back to `ws://127.0.0.1:8080`.
 
-### Volatile Offline Buffer
-- **Current Behavior**: Local edits created while disconnected are held in `offlineQueueRef` (in-memory React ref).
-- **Risk**: If the user refreshes the browser page, navigates away, or closes the tab while disconnected, all un-synced edits are permanently lost.
-- **Remediation**: Persist offline edits to browser `IndexedDB` or `localStorage` to ensure survival across page reloads.
+### Document list only in `localStorage` (#14)
+- The sidebar's document list is per browser; the server has no API to list documents.
+
+### Volatile offline queue
+- Ops made while disconnected live only in `offlineQueueRef` (memory) and are lost on reload.
+
+### Other client issues
+- Native undo/redo breaks with collaborative edits (#7); remote cursor flags ignore scrolling and line wrapping (#5); the editor is editable before the document has loaded (#51); `App.jsx` and `index.css` are monoliths (#25).
 
 ---
 
 ## 4. Security & Access Control
 
-### Zero Authentication & Plaintext Transport
-- **Current Behavior**: Any client that can reach the WebSocket port can join any room ID without authentication, read document contents, or inject operations.
-- **Risk**: Vulnerable to room sniffing, unauthorized document modifications, and denial of service.
-- **Remediation**:
-  - Add authentication handshake (token/JWT verification during HTTP upgrade).
-  - Implement TLS/WSS termination (either natively or via reverse proxy like Nginx/Caddy/Cloudflare).
-  - Add input validation and rate-limiting on message size and frame frequency in `Session.cpp`.
+- **No authentication or Origin check (#3)**: any client or website that can reach the port can read and edit every room.
+- **No sender validation (#2)**: the server relays `op`/`cursor`/`presence` without checking the claimed `siteId` or name; identity is self-asserted (#35).
+- **Guessable room ids (#33)**: new rooms get random ids in the client, but the default and older rooms are easy to guess and ids are still chosen client-side.
+- **Plain `ws://` (#34)**: no transport encryption.
+- **Dev server exposed, no production setup (#49)**: sharing is done through the Vite dev server and Cloudflare Tunnel.
+- **Rooms, accounts, roles and invites (#43)**: epic for real access control. Hardening roadmap: #42.
+
+---
+
+## 5. Repository & Tooling
+
+- `server_py/` is not packaged and dependencies are not pinned (#23); no linting, formatting or type checking (#22).
+- Print-based logging, no health or metrics endpoints (#24).
+- The protocol is undocumented and unversioned (#16).
 
 ---
 
@@ -76,9 +82,13 @@ This document tracks known limitations, performance bottlenecks, technical debt,
 
 | Priority | Issue | Location | Impact |
 |---|---|---|---|
-| **HIGH** | Lack of Character Deletion / Tombstones | `core/`, `client/src/engine/` | Users cannot delete text cooperatively |
-| **HIGH** | Synchronous Full Disk Write on Every Keystroke | `server/DocumentHub.cpp` | Server I/O bottleneck under concurrent typing |
-| **MEDIUM** | `FD_SETSIZE` 64 Socket Limit | `server/WebSocketServer.cpp` | Hard cap on maximum concurrent connections |
-| **MEDIUM** | Granular Keystroke Loop on Text Paste | `client/src/App.jsx` | Network flooding on large text pastes |
-| **LOW** | Multi-byte UTF-8 split across `char` | `core/include/collabpad/` | Potential corruption on concurrent non-ASCII edits |
-| **LOW** | Unauthenticated Plaintext Sockets | `server/` | Zero access control or TLS encryption |
+| **HIGH** | No authentication / Origin check (#3), no sender validation (#2) | `server_py/main.py`, `server_py/hub.py` | Anyone reachable can read, edit or impersonate |
+| **HIGH** | Tombstones keep deleted text (#32) | `server_py/crdt.py`, `client/src/engine/engineBridge.js` | Deleted text is retained and shared |
+| **HIGH** | One message per character (#4) | `client/src/App.jsx` | Network load on paste / bulk delete |
+| **HIGH** | Guessable room ids (#33), plain `ws://` (#34), exposed dev server (#49) | client, deployment | Documents can be found and read |
+| **MEDIUM** | Unicode handled differently per engine (#6) | both engines | Divergence on non-BMP characters |
+| **MEDIUM** | O(n) JS lookups (#11) | `client/src/engine/engineBridge.js` | Slow on large documents |
+| **MEDIUM** | Document list only in `localStorage` (#14) | `client/src/App.jsx` | Documents not discoverable across browsers |
+| **MEDIUM** | No rate limits (#17, #37) | `server_py/` | Resource exhaustion |
+| **LOW** | Tombstones never GC'd (#10), rooms never unloaded (#12) | `server_py/hub.py`, both engines | Memory and file growth |
+| **LOW** | Provisional site id before `joined` (#15) | `client/src/App.jsx` | Rare id mix-ups on early edits |
