@@ -1,0 +1,74 @@
+"""Creating a room from an uploaded file: `join` with create + text."""
+import json
+import os
+
+from wsclient import visible
+
+
+def read_doc(server, doc_id):
+    with open(os.path.join(server.data_dir, f"{doc_id}.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+async def upload(client, doc_id, text, title="notes.md"):
+    await client.send(type="join", docId=doc_id, siteId=0, create=True, text=text, title=title)
+    return await client.recv(2.0)
+
+
+async def test_upload_creates_room_with_the_file_text(server):
+    c = await server.client()
+    joined = await upload(c, "up-1", "# Hello\nworld\n")
+    assert joined["type"] == "joined"
+    assert visible(joined["snapshot"]) == "# Hello\nworld\n"
+    assert joined["title"] == "notes.md"
+    on_disk = read_doc(server, "up-1")
+    assert "".join(ch["value"] for ch in on_disk["characters"]) == "# Hello\nworld\n"
+
+
+async def test_others_see_and_can_edit_an_uploaded_document(server):
+    a = await server.client()
+    joined = await upload(a, "up-2", "ab")
+    last = joined["snapshot"]["characters"][-1]["id"]
+    b = await server.client()
+    assert visible((await b.join("up-2", create=False))["snapshot"]) == "ab"
+    await b.insert("up-2", 2000, joined["clock"] + 1, (last["siteId"], last["clock"]), "c")
+    await a.recv_type("op")
+    assert visible(await a.snapshot("up-2")) == "abc"
+
+
+async def test_astral_characters_are_split_like_the_browser_engine(server):
+    c = await server.client()
+    joined = await upload(c, "up-3", "a\U0001F600b")
+    # The browser engine stores one node per UTF-16 code unit: a, high, low, b.
+    assert len(joined["snapshot"]["characters"]) == 4
+    # Joined back together (as a browser string does), the pair is the emoji again.
+    text = visible(joined["snapshot"]).encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    assert text == "a\U0001F600b"
+
+
+async def test_upload_into_an_existing_room_is_refused(server):
+    owner = await server.client()
+    await owner.join("taken")
+    c = await server.client()
+    reply = await upload(c, "taken", "overwrite?")
+    assert reply["type"] == "error" and reply["code"] == "room_exists"
+    assert visible(await owner.snapshot("taken")) == ""
+
+
+async def test_too_large_upload_is_refused_and_writes_nothing(server):
+    c = await server.client()
+    reply = await upload(c, "up-big", "x" * 50_001)
+    assert reply["code"] == "upload_too_large"
+    assert not os.path.exists(os.path.join(server.data_dir, "up-big.json"))
+
+
+async def test_binary_or_non_text_upload_is_refused(server):
+    c = await server.client()
+    assert (await upload(c, "up-bin", "PK\x00\x03"))["code"] == "invalid_upload"
+    assert (await upload(c, "up-num", 42))["code"] == "invalid_upload"
+
+
+async def test_title_is_cleaned_and_capped(server):
+    c = await server.client()
+    joined = await upload(c, "up-title", "x", title="  bad\x07name\n" + "y" * 300)
+    assert joined["title"].startswith("badname") and len(joined["title"]) == 120
