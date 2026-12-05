@@ -27,6 +27,8 @@ export function useCollabSocket({
   // Ask the server to create the room if it does not exist yet. A plain join
   // of an unknown room is rejected with an `error` message (#44).
   createRoom = false,
+  // Optional { text, title } to create the room from an uploaded file.
+  createWith = null,
   onJoined,
   onJoinError,
 }) {
@@ -55,6 +57,8 @@ export function useCollabSocket({
 
   const createRoomRef = useRef(createRoom);
   createRoomRef.current = createRoom;
+  const createWithRef = useRef(createWith);
+  createWithRef.current = createWith;
   const onJoinedRef = useRef(onJoined);
   onJoinedRef.current = onJoined;
   const onJoinErrorRef = useRef(onJoinError);
@@ -174,7 +178,13 @@ export function useCollabSocket({
             siteId: siteIdRef.current,
             name: userNameRef.current,
           };
-          if (createRoomRef.current) join.create = true;
+          if (createRoomRef.current) {
+            join.create = true;
+            if (createWithRef.current) {
+              join.text = createWithRef.current.text;
+              join.title = createWithRef.current.title;
+            }
+          }
           ws.send(JSON.stringify(join));
         };
 
@@ -187,7 +197,7 @@ export function useCollabSocket({
               setSessionId(data.sessionId);
               console.log(`[WebSocket] Successfully joined room "${data.docId}" (Session #${data.sessionId})`);
               logActivity(`Connected to room "${data.docId}"`, 'connect');
-              if (onJoinedRef.current) onJoinedRef.current(data.docId);
+              if (onJoinedRef.current) onJoinedRef.current(data.docId, data.title);
 
               // Adopt the server-assigned siteId before loading state or sending
               // anything, so this client's character ids can never collide.

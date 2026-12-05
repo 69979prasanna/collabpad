@@ -9,8 +9,11 @@ Usage:
 Defaults: port 8080, dataDir data/documents. JSON wire protocol:
 join / joined / op / cursor / presence / sync_req / load / sync / save / saved / error.
 `joined` also carries the server-assigned `siteId`. `join` only enters a room
-that exists; `join` with `"create": true` creates it if needed. A rejected join
-gets `{"type": "error", "code": "invalid_room_id" | "room_not_found", ...}`.
+that exists; `join` with `"create": true` creates it if needed. A create may
+carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units) and
+`"title"`; it must then name a new room. A rejected join gets
+`{"type": "error", "code": "invalid_room_id" | "room_not_found" | "room_exists"
+| "invalid_upload" | "upload_too_large", ...}`.
 """
 from __future__ import annotations
 
@@ -30,6 +33,9 @@ from snapshot import dumps, snapshot_to_dict
 
 MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB per WebSocket frame
 _DOC_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_UPLOAD_CHARS = 50_000  # every char is a stored node (~115 bytes on disk, see #4)
+MAX_TITLE_CHARS = 120
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _session_ids = itertools.count(1)
 
 
@@ -105,8 +111,12 @@ class CollabServer:
             await self.send_error(session, "invalid_room_id",
                                   "Room ids are 1-64 letters, digits, '-' or '_'.", doc_id)
             return
+        create = msg.get("create") is True
+        if create and "text" in msg:
+            if not await self.create_from_upload(session, doc_id, msg):
+                return
         # Only an explicit create may make a new room; a typo must not (#44).
-        if self.hub.open_room(doc_id, create=msg.get("create") is True) is None:
+        elif self.hub.open_room(doc_id, create=create) is None:
             log(f'[Session {session.id}] join: room "{doc_id}" not found.')
             await self.send_error(session, "room_not_found", "Room not found.", doc_id)
             return
@@ -138,6 +148,25 @@ class CollabServer:
             "snapshot": snapshot_to_dict(snap),
         }))
         log(f'[Session {session.id}] Joined doc "{doc_id}" (Site #{site_id}, name: "{session.name}")')
+
+    async def create_from_upload(self, session: Session, doc_id: str, msg: dict) -> bool:
+        """Create a room from uploaded text. Returns False (after replying with
+        an error) if the upload is rejected."""
+        text, title = msg.get("text"), msg.get("title", "")
+        if not isinstance(text, str) or "\0" in text or not isinstance(title, str):
+            await self.send_error(session, "invalid_upload", "The file could not be read as text.", doc_id)
+            return False
+        if len(text.encode("utf-16-le", "surrogatepass")) // 2 > MAX_UPLOAD_CHARS:
+            await self.send_error(session, "upload_too_large",
+                                  f"Files can have at most {MAX_UPLOAD_CHARS:,} characters.", doc_id)
+            return False
+        if self.hub.room_exists(doc_id):
+            await self.send_error(session, "room_exists", "A room with this id already exists.", doc_id)
+            return False
+        title = _CONTROL_CHARS.sub("", title).strip()[:MAX_TITLE_CHARS]
+        self.hub.create_room_with_text(doc_id, title, text)
+        log(f'[Session {session.id}] Created doc "{doc_id}" from an upload.')
+        return True
 
     @staticmethod
     async def send_error(session: Session, code: str, message: str, doc_id=None) -> None:

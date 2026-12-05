@@ -1,19 +1,60 @@
 // client/src/components/Sidebar.jsx
-import React, { useState } from 'react';
-import { Plus, FolderGit2, FileText, LogIn, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, FolderGit2, FileText, FilePlus2, LogIn, Upload, X, Loader2 } from 'lucide-react';
 import { tiltHandlers } from '../hooks/tilt';
+import { ACCEPTED_HINT } from '../lib/fileImport';
 
 export function Sidebar({
   documents,
   activeDocId,
   onSelectDoc,
   onCreateDoc,
+  onUploadDoc,
+  uploadingName = null,
   onJoinRoom,
   isOpen = true,
   onClose,
 }) {
   const [showJoinInput, setShowJoinInput] = useState(false);
   const [joinInputId, setJoinInputId] = useState('');
+  const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
+  const addMenuRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  // Close the + menu on an outside click or Escape
+  useEffect(() => {
+    if (!isAddMenuOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target)) setIsAddMenuOpen(false);
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setIsAddMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isAddMenuOpen]);
+
+  const handleNewDocument = () => {
+    setIsAddMenuOpen(false);
+    onCreateDoc();
+  };
+
+  const handleChooseFile = () => {
+    setIsAddMenuOpen(false);
+    if (fileInputRef.current) fileInputRef.current.click();
+  };
+
+  const handleFileChosen = (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ''; // allow choosing the same file again later
+    if (file && onUploadDoc) {
+      onUploadDoc(file);
+    }
+  };
 
   const handleJoinSubmit = (e) => {
     e.preventDefault();
@@ -71,15 +112,51 @@ export function Sidebar({
       {/* Documents Section */}
       <div className="sidebar-section-header">
         <span>Shared Documents ({documents.length})</span>
-        <button
-          className="btn btn-ghost btn-sm"
-          onClick={onCreateDoc}
-          title="Create New Document / Room"
-          aria-label="Create New Document"
-        >
-          <Plus size={15} />
-        </button>
+        <div className="add-menu-anchor" ref={addMenuRef}>
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={() => setIsAddMenuOpen((open) => !open)}
+            title="New or uploaded document"
+            aria-label="Add document"
+            aria-haspopup="menu"
+            aria-expanded={isAddMenuOpen}
+          >
+            <Plus size={15} />
+          </button>
+          {isAddMenuOpen && (
+            <div className="add-menu" role="menu" aria-label="Add document">
+              <button type="button" role="menuitem" className="add-menu-item" onClick={handleNewDocument} autoFocus>
+                <FilePlus2 size={16} />
+                <span className="add-menu-text">
+                  <span className="add-menu-label">New document</span>
+                  <span className="add-menu-hint">Start from a blank page</span>
+                </span>
+              </button>
+              <button type="button" role="menuitem" className="add-menu-item" onClick={handleChooseFile}>
+                <Upload size={16} />
+                <span className="add-menu-text">
+                  <span className="add-menu-label">Upload a file</span>
+                  <span className="add-menu-hint">{ACCEPTED_HINT}</span>
+                </span>
+              </button>
+            </div>
+          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            hidden
+            onChange={handleFileChosen}
+            aria-label="Upload a file as a new document"
+          />
+        </div>
       </div>
+
+      {uploadingName && (
+        <div className="upload-status" role="status">
+          <Loader2 size={14} className="spin" />
+          <span>Importing {uploadingName}…</span>
+        </div>
+      )}
 
       <ul className="sidebar-list">
         {documents.map((doc) => {

@@ -1,6 +1,10 @@
 // End-to-end: real browsers, real app, real server. Each test uses its own room
 // and each simulated user its own browser context (separate tab storage).
 import { test, expect } from '@playwright/test';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
 const WS_URL = `ws://127.0.0.1:${process.env.E2E_WS_PORT || '8181'}`;
 
@@ -160,7 +164,8 @@ test('a shared link to an unknown room falls back with an error', async ({ page 
 
 test('a new document can be created and then joined by another user', async ({ browser }) => {
   const ann = await openUser(browser, await createRoom(`e2e-home-${Date.now() % 100000}`));
-  await ann.page.getByRole('button', { name: 'Create New Document' }).click();
+  await ann.page.getByRole('button', { name: 'Add document' }).click();
+  await ann.page.getByRole('menuitem', { name: /New document/ }).click();
   await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
   const newId = new URL(ann.page.url()).searchParams.get('room');
   await expect(ann.page.locator('.sidebar-item-tag', { hasText: `#${newId}` })).toBeVisible();
@@ -171,4 +176,74 @@ test('a new document can be created and then joined by another user', async ({ b
   await expect(bob.editor).toHaveValue('fresh');
   await ann.context.close();
   await bob.context.close();
+});
+
+async function uploadFile(page, files) {
+  await page.getByRole('button', { name: 'Add document' }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('menuitem', { name: /Upload a file/ }).click();
+  await (await chooser).setFiles(files);
+}
+
+test('the + menu offers a new document or an upload', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await ann.page.getByRole('button', { name: 'Add document' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/New document/, /Upload a file/]);
+  await ann.page.keyboard.press('Escape');
+  await expect(ann.page.getByRole('menu')).toHaveCount(0);
+  await ann.context.close();
+});
+
+test('uploading a code file creates a shared document with its text', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, {
+    name: 'hello.py',
+    mimeType: 'text/x-python',
+    buffer: Buffer.from('def hi():\r\n    return "hi"\r\n'), // Windows line endings
+  });
+  await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
+  await expect(ann.editor).toHaveValue('def hi():\n    return "hi"\n');
+  await expect(ann.page.locator('.sidebar-item', { hasText: 'hello.py' })).toBeVisible();
+
+  // A collaborator joining by link sees the same text and edits merge normally.
+  const newId = new URL(ann.page.url()).searchParams.get('room');
+  const bob = await openUser(browser, newId);
+  await expect(bob.editor).toHaveValue('def hi():\n    return "hi"\n');
+  await bob.editor.click();
+  await bob.editor.evaluate((el) => el.setSelectionRange(el.value.length, el.value.length));
+  await bob.page.keyboard.type('# end');
+  await expect(ann.editor).toHaveValue('def hi():\n    return "hi"\n# end');
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('uploading a Markdown file keeps its text', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Title\n\n- item\n') });
+  await expect(ann.editor).toHaveValue('# Title\n\n- item\n');
+  await ann.context.close();
+});
+
+test('uploading a PDF imports its text', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, path.join(FIXTURES, 'hello.pdf'));
+  await expect(ann.editor).toHaveValue(/Hello from a PDF\s+Second line/);
+  await expect(ann.page.locator('.sidebar-item', { hasText: 'hello.pdf' })).toBeVisible();
+  await ann.context.close();
+});
+
+test('uploading a Word document imports its text', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, path.join(FIXTURES, 'hello.docx'));
+  await expect(ann.editor).toHaveValue(/Hello from Word\s+Second paragraph/);
+  await ann.context.close();
+});
+
+test('an image upload is refused with a message and nothing changes', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  await uploadFile(ann.page, { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
+  await expect(ann.page.getByRole('alert')).toContainText("can't be imported");
+  await expect(ann.page).toHaveURL(new RegExp(`room=${id}$`));
+  await ann.context.close();
 });
