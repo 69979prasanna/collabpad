@@ -1,7 +1,9 @@
 """
-API tests: durability. Every op is persisted, so a crash/restart (no final
-flush) must lose nothing; old snapshot formats must still load.
+API tests: durability. Edits are saved within the hub's save delay (0.5 s)
+and always when a room empties, so a restart loses nothing once that window
+has passed; old snapshot formats must still load.
 """
+import asyncio
 import json
 import os
 
@@ -11,6 +13,25 @@ from wsclient import visible
 def read_doc(server, doc_id):
     with open(os.path.join(server.data_dir, f"{doc_id}.json"), encoding="utf-8") as f:
         return json.load(f)
+
+
+async def wait_for_disk(server, doc_id, predicate, timeout=3.0):
+    """Edits reach disk within the save delay; poll instead of assuming."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        try:
+            doc = read_doc(server, doc_id)
+            if predicate(doc):
+                return doc
+        except (OSError, ValueError):
+            pass
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"{doc_id} not saved as expected within {timeout}s")
+        await asyncio.sleep(0.05)
+
+
+def disk_text(doc):
+    return "".join(ch["value"] for ch in doc["characters"])
 
 
 async def type_text(client, doc, site, text, start=1):
@@ -25,8 +46,7 @@ async def test_edits_are_written_to_disk(server):
     await c.join("doc-save")
     await type_text(c, "doc-save", 1, "Hello")
     await c.snapshot("doc-save")  # round trip: all ops processed
-    on_disk = read_doc(server, "doc-save")
-    assert "".join(ch["value"] for ch in on_disk["characters"]) == "Hello"
+    on_disk = await wait_for_disk(server, "doc-save", lambda d: disk_text(d) == "Hello")
     assert on_disk["clock"] == 5
 
 
@@ -35,6 +55,7 @@ async def test_document_survives_server_crash_and_restart(server):
     await c.join("doc-restart")
     await type_text(c, "doc-restart", 1, "Hello")
     await c.snapshot("doc-restart")
+    await wait_for_disk(server, "doc-restart", lambda d: disk_text(d) == "Hello")
 
     await server.restart()
     c2 = await server.client()
@@ -42,7 +63,7 @@ async def test_document_survives_server_crash_and_restart(server):
     assert visible(joined["snapshot"]) == "Hello"
     await c2.insert("doc-restart", 1, 6, (1, 5), "!")
     await c2.snapshot("doc-restart")
-    assert "".join(ch["value"] for ch in read_doc(server, "doc-restart")["characters"]) == "Hello!"
+    await wait_for_disk(server, "doc-restart", lambda d: disk_text(d) == "Hello!")
 
 
 async def test_deleted_text_does_not_reappear_after_restart(server):
