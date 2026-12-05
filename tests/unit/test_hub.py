@@ -36,24 +36,24 @@ def del_msg(doc, site, clock, target):
 
 
 def test_first_join_creates_and_persists_empty_room(hub, repo):
-    snap = hub.join("room", session(1, 1000))
+    snap = hub.join("room", session(1, 1000), create=True)
     assert snap.doc_id == "room" and snap.characters == []
     assert repo.exists("room")
 
 
 def test_join_restores_existing_document(repo):
     first = DocumentHub(repo, send_many=recording_broadcast)
-    first.join("room", session(1, 1000))
+    first.join("room", session(1, 1000), create=True)
     first.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "A"))
 
     restarted = DocumentHub(repo, send_many=recording_broadcast)
-    assert restarted.join("room", session(2, 1001)).get_text() == "A"
+    assert restarted.join("room", session(2, 1001), create=True).get_text() == "A"
 
 
 def test_broadcast_reaches_others_but_not_sender(hub):
     a, b, c = session(1, 1000), session(2, 1001), session(3, 1002)
     for s in (a, b, c):
-        hub.join("room", s)
+        hub.join("room", s, create=True)
     raw, msg = op_msg("room", 1000, 1, (0, 0), "x")
     hub.broadcast("room", a.id, raw, msg)
     assert a.ws.sent == []
@@ -62,15 +62,15 @@ def test_broadcast_reaches_others_but_not_sender(hub):
 
 def test_rooms_are_isolated(hub):
     a, other = session(1, 1000), session(2, 1001)
-    hub.join("alpha", a)
-    hub.join("beta", other)
+    hub.join("alpha", a, create=True)
+    hub.join("beta", other, create=True)
     hub.broadcast("alpha", a.id, *op_msg("alpha", 1000, 1, (0, 0), "x"))
     assert other.ws.sent == []
     assert hub.get_snapshot("beta").get_text() == ""
 
 
 def test_ops_update_replica_and_are_persisted(hub, repo):
-    hub.join("room", session(1, 1000))
+    hub.join("room", session(1, 1000), create=True)
     hub.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "h"))
     hub.broadcast("room", 1, *op_msg("room", 1000, 2, (1000, 1), "i"))
     assert hub.get_snapshot("room").get_text() == "hi"
@@ -78,7 +78,7 @@ def test_ops_update_replica_and_are_persisted(hub, repo):
 
 
 def test_delete_ops_tombstone_and_persist(hub, repo):
-    hub.join("room", session(1, 1000))
+    hub.join("room", session(1, 1000), create=True)
     hub.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "h"))
     hub.broadcast("room", 1, *del_msg("room", 1000, 2, (1000, 1)))
     assert hub.get_snapshot("room").get_text() == ""
@@ -86,7 +86,7 @@ def test_delete_ops_tombstone_and_persist(hub, repo):
 
 
 def test_invalid_ops_are_ignored_but_not_persisted(hub, repo):
-    hub.join("room", session(1, 1000))
+    hub.join("room", session(1, 1000), create=True)
     saves = repo.save_count
     for bad in ({"type": "op", "docId": "room"},                       # no op
                 {"type": "op", "docId": "room", "op": "nope"},          # wrong type
@@ -101,8 +101,8 @@ def test_invalid_ops_are_ignored_but_not_persisted(hub, repo):
 
 def test_leave_broadcasts_offline_presence(hub):
     a, b = session(1, 1000, "Ann"), session(2, 1001, "Bob")
-    hub.join("room", a)
-    hub.join("room", b)
+    hub.join("room", a, create=True)
+    hub.join("room", b, create=True)
     hub.leave("room", a.id)
     leave = b.ws.of_type("presence")[-1]
     assert leave == {"type": "presence", "docId": "room", "siteId": 1000,
@@ -112,7 +112,7 @@ def test_leave_broadcasts_offline_presence(hub):
 
 def test_presence_status_is_tracked(hub):
     a = session(1, 1000, "Ann")
-    hub.join("room", a)
+    hub.join("room", a, create=True)
     msg = {"type": "presence", "docId": "room", "status": "editing"}
     hub.broadcast("room", a.id, json.dumps(msg), msg)
     assert hub.get_collaborators("room")[0].status == "editing"
@@ -121,7 +121,7 @@ def test_presence_status_is_tracked(hub):
 def test_failed_save_is_reported_not_raised(repo):
     failing = FakeRepository(fail_saves=True)
     h = DocumentHub(failing, send_many=recording_broadcast)
-    h.join("room", session(1, 1000))
+    h.join("room", session(1, 1000), create=True)
     h.broadcast("room", 1, *op_msg("room", 1000, 1, (0, 0), "x"))
     assert h.get_snapshot("room").get_text() == "x"  # in memory still correct
     assert failing.files == {}

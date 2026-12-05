@@ -24,6 +24,11 @@ export function useCollabSocket({
   onRemoteOp,
   onSync,
   onSiteIdAssigned,
+  // Ask the server to create the room if it does not exist yet. A plain join
+  // of an unknown room is rejected with an `error` message (#44).
+  createRoom = false,
+  onJoined,
+  onJoinError,
 }) {
   const [connectionStatus, setConnectionStatus] = useState('connecting'); // 'connecting' | 'online' | 'offline'
   const [sessionId, setSessionId] = useState(null);
@@ -47,6 +52,13 @@ export function useCollabSocket({
 
   const onSiteIdAssignedRef = useRef(onSiteIdAssigned);
   onSiteIdAssignedRef.current = onSiteIdAssigned;
+
+  const createRoomRef = useRef(createRoom);
+  createRoomRef.current = createRoom;
+  const onJoinedRef = useRef(onJoined);
+  onJoinedRef.current = onJoined;
+  const onJoinErrorRef = useRef(onJoinError);
+  onJoinErrorRef.current = onJoinError;
 
   // Pick deterministic color based on siteId
   const userColor = COLLAB_COLORS[(siteId || 1) % COLLAB_COLORS.length];
@@ -156,14 +168,14 @@ export function useCollabSocket({
 
           // Send join message per protocol (presence follows once the server
           // has confirmed which siteId this client must use)
-          ws.send(JSON.stringify({
+          const join = {
             type: 'join',
             docId,
             siteId: siteIdRef.current,
             name: userNameRef.current,
-          }));
-
-          logActivity(`Connected to room "${docId}"`, 'connect');
+          };
+          if (createRoomRef.current) join.create = true;
+          ws.send(JSON.stringify(join));
         };
 
         ws.onmessage = (event) => {
@@ -174,6 +186,8 @@ export function useCollabSocket({
             if (data.type === 'joined') {
               setSessionId(data.sessionId);
               console.log(`[WebSocket] Successfully joined room "${data.docId}" (Session #${data.sessionId})`);
+              logActivity(`Connected to room "${data.docId}"`, 'connect');
+              if (onJoinedRef.current) onJoinedRef.current(data.docId);
 
               // Adopt the server-assigned siteId before loading state or sending
               // anything, so this client's character ids can never collide.
@@ -216,6 +230,11 @@ export function useCollabSocket({
                 color: myColor,
                 status: 'online',
               }));
+            } else if (data.type === 'error') {
+              // The server refused the join (unknown room or invalid id); this
+              // socket is not in any room, so the app picks where to go instead.
+              console.warn(`[WebSocket] Join refused: ${data.code}`);
+              if (onJoinErrorRef.current) onJoinErrorRef.current(data);
             } else if (data.type === 'sync') {
               if (data.docId === docId && data.snapshot && onSyncRef.current) {
                 onSyncRef.current(data.snapshot);

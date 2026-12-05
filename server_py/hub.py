@@ -55,30 +55,39 @@ class DocumentHub:
         self.rooms: Dict[str, DocumentRoom] = {}
 
     # -- rooms ------------------------------------------------------------
-    def _get_or_create_room(self, doc_id: str) -> DocumentRoom:
+    def open_room(self, doc_id: str, create: bool = False) -> Optional[DocumentRoom]:
+        """Return the room, loading it from storage if needed. A room that does
+        not exist yet is only created when `create` is true; otherwise None."""
         room = self.rooms.get(doc_id)
         if room is not None:
             return room
 
-        room = DocumentRoom(doc_id=doc_id, title=doc_id, replica=Replica(0))
         repo = self.repository
-        if repo is not None:
-            if repo.exists(doc_id):
-                snap = repo.load(doc_id)
-                if snap is not None:
-                    room.replica.load_snapshot(snap)
-                    room.title = snap.title or doc_id
-                    print(f'[Hub] Restored document "{doc_id}" with {len(snap.characters)} '
-                          "characters from storage.", flush=True)
-            else:
-                repo.save(room.replica.create_snapshot(doc_id, room.title))
-                print(f'[Hub] Created new persistent document room "{doc_id}".', flush=True)
+        exists = repo is not None and repo.exists(doc_id)
+        if not exists and not create:
+            return None
+
+        room = DocumentRoom(doc_id=doc_id, title=doc_id, replica=Replica(0))
+        if exists:
+            snap = repo.load(doc_id)
+            if snap is not None:
+                room.replica.load_snapshot(snap)
+                room.title = snap.title or doc_id
+                print(f'[Hub] Restored document "{doc_id}" with {len(snap.characters)} '
+                      "characters from storage.", flush=True)
+        elif repo is not None:
+            repo.save(room.replica.create_snapshot(doc_id, room.title))
+            print(f'[Hub] Created new persistent document room "{doc_id}".', flush=True)
 
         self.rooms[doc_id] = room
         return room
 
-    def join(self, doc_id: str, session: Session) -> DocumentSnapshot:
-        room = self._get_or_create_room(doc_id)
+    def join(self, doc_id: str, session: Session, create: bool = False) -> Optional[DocumentSnapshot]:
+        """Add the session to the room and return its snapshot, or None if the
+        room does not exist and `create` is false."""
+        room = self.open_room(doc_id, create)
+        if room is None:
+            return None
         room.sessions[session.id] = session
         if session.site_id != 0:
             room.collaborators[session.id] = CollaboratorInfo(
@@ -169,9 +178,9 @@ class DocumentHub:
         room.is_dirty = False
 
     # -- persistence helpers ----------------------------------------------
-    def get_snapshot(self, doc_id: str) -> DocumentSnapshot:
-        room = self._get_or_create_room(doc_id)
-        return room.replica.create_snapshot(room.doc_id, room.title)
+    def get_snapshot(self, doc_id: str) -> Optional[DocumentSnapshot]:
+        room = self.open_room(doc_id)
+        return room.replica.create_snapshot(room.doc_id, room.title) if room else None
 
     def save_document(self, doc_id: str) -> bool:
         room = self.rooms.get(doc_id)

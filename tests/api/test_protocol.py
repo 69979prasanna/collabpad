@@ -105,11 +105,12 @@ async def test_binary_frames_are_ignored(server):
     assert (await c.join("room"))["type"] == "joined"
 
 
-@pytest.mark.parametrize("doc_id", ["", "has space", "x" * 65, "../etc", "semi;colon"])
-async def test_invalid_room_ids_are_rejected(server, doc_id):
+@pytest.mark.parametrize("doc_id", ["", "has space", "x" * 65, "../etc", "semi;colon", None, 42])
+async def test_invalid_room_ids_are_rejected_with_an_error(server, doc_id):
     c = await server.client()
-    await c.send(type="join", docId=doc_id, siteId=0)
-    assert await c.expect_silence() is None
+    await c.send(type="join", docId=doc_id, siteId=0, create=True)
+    reply = await c.recv(1.0)
+    assert reply["type"] == "error" and reply["code"] == "invalid_room_id"
     assert not any(server.app.hub.rooms)
 
 
@@ -121,17 +122,27 @@ async def test_oversized_frame_closes_connection(server):
         await c.recv(2.0)
 
 
-@pytest.mark.xfail(strict=True, reason="#44: joining an unknown room silently creates it")
 async def test_joining_unknown_room_returns_error_instead_of_creating_it(server):
     c = await server.client()
     await c.send(type="join", docId="typo-room", siteId=0)
     reply = await c.recv(2.0)
-    assert reply["type"] == "error"
+    assert reply == {"type": "error", "code": "room_not_found",
+                     "message": "Room not found.", "docId": "typo-room"}
 
 
-@pytest.mark.xfail(strict=True, reason="#44: invalid join gets no reply at all")
-async def test_invalid_join_returns_error(server):
-    c = await server.client()
-    await c.send(type="join", docId="has space", siteId=0)
-    reply = await c.recv(1.0)
-    assert reply["type"] == "error"
+async def test_plain_join_enters_an_existing_room(server):
+    creator = await server.client()
+    await creator.join("shared", create=True)
+    joiner = await server.client()
+    assert (await joiner.join("shared", create=False))["docId"] == "shared"
+
+
+async def test_rejected_join_keeps_the_current_room(server):
+    a = await server.client()
+    b = await server.client()
+    await a.join("home")
+    await b.join("home")
+    await a.send(type="join", docId="nowhere", siteId=0)
+    assert (await a.recv(2.0))["code"] == "room_not_found"
+    await b.insert("home", 2000, 1, (0, 0), "x")
+    assert (await a.recv_type("op"))["docId"] == "home"
