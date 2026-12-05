@@ -1,121 +1,104 @@
 # System Architecture
 
+> Last mapped: 2026-12-05.
+
+C++ and WebAssembly were removed in #46; the project is Python + JavaScript only.
+
 ## Architecture Overview
 
-CollabPad implements a distributed collaborative document editing architecture based on the **Replicated Growable Array (RGA)** Conflict-Free Replicated Data Type (CRDT), a native single-threaded C++ WebSocket relay server, and a reactive React frontend with dual-mode execution (JavaScript engine and C++ WebAssembly).
+CollabPad is a collaborative text editor built on the **Replicated Growable Array (RGA)** CRDT. Every browser runs a JavaScript RGA replica; a single-process Python asyncio WebSocket server relays messages between clients in the same room, keeps an authoritative replica per room and persists it to JSON files.
 
 ```
-+-----------------------------------------------------------------------------------+
-|                                 CollabPad Client                                  |
-|   +------------------------------------+    +---------------------------------+   |
-|   |          React 18 Frontend         |    |    Dual-Mode Engine Bridge      |   |
-|   |  - App.jsx / Editor.jsx            |--->|  - Native JS RGA Implementation |   |
-|   |  - Sidebar / CollaboratorsPanel    |    |  - Or WebAssembly C++ Replica   |   |
-|   +-----------------+------------------+    +----------------+----------------+   |
-|                     |                                        |                    |
-|                     v                                        v                    |
-|         +---------------------------------------------------------+               |
-|         |                   useCollabSocket Hook                  |               |
-|         | - Bounded Exponential Backoff    - Offline Op Buffer    |               |
-|         | - Heartbeat & Presence Timer     - Cursor Throttle      |               |
-|         +----------------------------+----------------------------+               |
-+--------------------------------------|--------------------------------------------+
-                                       | RFC 6455 Frames
-                                       v
-+-----------------------------------------------------------------------------------+
-|                        CollabPad WebSocket Server (C++17)                         |
-|   +---------------------------------------------------------------------------+   |
-|   |                      Winsock2 select() Event Loop                         |   |
-|   |  - Non-blocking I/O multiplexing                                          |   |
-|   |  - RFC 6455 Handshake & Binary Frame Masking/Unmasking                    |   |
-|   +-------------------------------------+-------------------------------------+   |
-|                                         | Hand-off                                |
-|                                         v                                         |
-|   +---------------------------------------------------------------------------+   |
-|   |                            DocumentHub                                    |   |
-|   |  - Room Isolation map<string, DocumentRoom>                               |   |
-|   |  - Non-echo message fanout                                                |   |
-|   |  - Per-room authoritative collabpad::Replica state                        |   |
-|   +----------------------+-----------------------------+----------------------+   |
-+--------------------------|-----------------------------|--------------------------+
-                           |                             |
-                           v                             v
-           +-------------------------------+   +------------------------------------+
-           |    C++ CRDT Engine (Core)     |   |     Persistence Layer              |
-           |  - RGA Sequence Tree          |   |  - DocumentRepository Abstraction  |
-           |  - (clock, siteId) Ordering   |   |  - FileRepository (Atomic JSON)    |
-           |  - Pending Dependency Buffer  |   |  - Crash / Reboot Recovery         |
-           +-------------------------------+   +------------------------------------+
++-----------------------------------------------------------------------------+
+|                               CollabPad Client                              |
+|   +----------------------------------+    +------------------------------+   |
+|   |        React 18 Frontend         |    |   engineBridge.js            |   |
+|   |  - App.jsx (text diff -> ops)    |--->|   JavaScript RGA replica     |   |
+|   |  - Editor / Sidebar / Toolbar    |    |   (EngineBridge, Sequence)   |   |
+|   |  - CollaboratorsPanel            |    +------------------------------+   |
+|   +----------------+-----------------+                                      |
+|                    v                                                        |
+|   +----------------------------------------------------------------+        |
+|   |                    useCollabSocket hook                         |        |
+|   | - Bounded exponential backoff    - Offline op queue             |        |
+|   | - 8 s presence heartbeat         - Cursor throttle (45 ms)      |        |
+|   +-------------------------------+--------------------------------+        |
++-----------------------------------|-----------------------------------------+
+                                    | WebSocket, JSON text frames
+                                    v
++-----------------------------------------------------------------------------+
+|                  CollabPad server (Python, asyncio + websockets)            |
+|   +---------------------------------------------------------------------+   |
+|   |  main.py: CollabServer.handler (one coroutine per connection)        |   |
+|   |  - join validation / create, site id assignment, message dispatch    |   |
+|   +-----------------------------------+---------------------------------+   |
+|                                       v                                     |
+|   +---------------------------------------------------------------------+   |
+|   |  hub.py: DocumentHub                                                 |   |
+|   |  - rooms: dict[docId, DocumentRoom]                                  |   |
+|   |  - non-echo relay via websockets.broadcast                           |   |
+|   |  - per-room Replica(site 0), debounced saves                         |   |
+|   +---------------------+-----------------------------+-----------------+   |
++-------------------------|-----------------------------|---------------------+
+                          v                             v
+          +-------------------------------+   +--------------------------------+
+          |  crdt.py (RGA engine)         |   |  repository.py + snapshot.py   |
+          |  - (clock, siteId) ordering   |   |  - FileRepository (atomic JSON)|
+          |  - pending insert/delete bufs |   |  - data/documents/<docId>.json |
+          +-------------------------------+   +--------------------------------+
 ```
 
 ---
 
-## 1. Core CRDT Mathematical Model: RGA (Replicated Growable Array)
+## 1. CRDT Model: RGA
 
-The core editing engine solves concurrent insertions without central coordination or merge locks.
+The same algorithm is implemented twice: `server_py/crdt.py` and `client/src/engine/engineBridge.js`. The shared vectors in `tests/vectors/rga_vectors.json` keep them identical.
 
-### Identifiers (`collabpad::CharId`)
-Each character created in any replica is assigned a globally unique, immutable identifier:
-```cpp
-struct CharId {
-    uint32_t siteId;  // Unique client/site integer identifier
-    uint64_t clock;   // Lamport logical timestamp at generation time
-};
-```
-- **Virtual Root**: `CharId{0, 0}` represents the start-of-document boundary.
-- **Total Ordering Relation (`operator<`)**:
-  1. Primary key: `clock` ascending.
-  2. Secondary key (tie-breaker): `siteId` ascending.
+### Identifiers (`CharId`)
+- `(siteId, clock)`: `siteId` is assigned by the server (`site_ids.py`), `clock` is a Lamport timestamp.
+- Root `CharId(0, 0)` is the start-of-document boundary.
+- Total order: `clock` ascending, then `siteId` ascending.
 
-### Tree Node Structure (`collabpad::Character`)
-```cpp
-struct Character {
-    CharId id;        // Unique node ID
-    CharId afterId;   // Parent node ID after which this character was inserted
-    char value;       // Character value
-};
-```
+### Nodes (`Character`)
+- `id`, `afterId` (the node it was inserted after), `value` (a single character), `is_deleted` / `isDeleted` (tombstone flag).
+- Deleted characters stay in the sequence as tombstones so positions remain stable; they are hidden from the visible text (#10, #32).
 
-### Deterministic Sibling Ordering Algorithm (`Sequence::findInsertIndex`)
-When two replicas concurrently insert characters after the same parent node `afterId`:
-1. Find visual index directly following `afterId`.
-2. Traverse forward through children and descendants of `afterId`:
-   - Inspect the direct child (sibling) of `afterId` that leads to the current character in the sequence.
-   - If `newId > siblingId`: The new character has higher priority; insert before this entire sibling subtree.
-   - If `newId < siblingId`: The new character has lower priority; skip this sibling and all of its descendants.
-   - If traversal encounters a node that does not belong to `afterId`'s subtree, stop.
-3. This guarantees that all replicas converge to the exact same visual string regardless of arrival order.
+### Sibling ordering (`Sequence.find_insert_index` / `findInsertIndex`)
+1. Start just after `afterId` (or at index 0 for root).
+2. Walk forward while the node is in `afterId`'s subtree; find the direct child of `afterId` on its ancestor path.
+3. If the new id is greater than that sibling, insert before the sibling's branch; otherwise skip it.
+4. Stop when leaving the subtree. All replicas converge regardless of arrival order.
 
-### Causal Dependency Resolution (`Replica::pendingOperations_`)
-If network reordering causes an operation `op` to arrive whose parent `afterId` has not yet been delivered:
-1. `Replica::applyOperation()` detects `!sequence_.contains(op.afterId)`.
-2. The operation is placed into `pendingOperations_`.
-3. Whenever any valid operation is inserted, `Replica::tryApplyPending()` iterates the pending buffer to check if dependencies have been satisfied.
-4. Cascading unblocking continues iteratively until no further pending operations can be resolved.
+The Python `Sequence` keeps an id -> node dict for O(1) lookups; the JavaScript `Sequence` scans its array (#11).
+
+### Causal buffering (`Replica` / `EngineBridge`)
+- An insert whose `afterId` is unknown goes into `pending_operations` / `pendingOps`; after every successful insert, pending inserts are retried until no more progress.
+- A delete whose target is unknown goes into `pending_deletions` / `pendingDeletions` and is applied when the target arrives. Pending deletions are saved in snapshots.
+- Re-applying a known insert or delete is a no-op (idempotent).
 
 ---
 
 ## 2. Server Architecture & Concurrency Model
 
-### Single-Threaded `select()` Event Loop
-- **Design Decision**: Avoids Windows posix-thread issues in older MinGW runtimes by utilizing the standard Winsock2 `select()` socket multiplexing function.
-- **Cycle**:
-  1. Populates `fd_set` with listening socket and all active session sockets.
-  2. Blocks on `select()` with a 100ms timeout to maintain responsive signal checking (`SIGINT` graceful shutdown).
-  3. New connections: `accept()` socket and execute HTTP upgrade handshake (`WebSocketServer::doHandshake()`).
-  4. Readable sockets: `Session::readFrame()` extracts text payload, unmasks bytes, and invokes `Session::handleMessage()`.
-  5. Housekeeping: Iterates sessions to remove closed connections via `WebSocketServer::pruneDeadSessions()`.
+### Single asyncio event loop
+- `python server_py/main.py [port] [dataDir]` runs `websockets.asyncio.server.serve` on `0.0.0.0:<port>` with a 1 MiB frame limit.
+- Each connection gets a `Session` and a handler coroutine; all room state lives on one event loop, so no locking is needed.
+- On shutdown (`Ctrl+C`) `DocumentHub.flush_all()` saves every dirty room.
 
-### Multi-Tenancy & Room Isolation (`DocumentHub`)
-- Documents are organized into distinct rooms identified by `docId`.
-- Each `DocumentRoom` maintains:
-  - `docId` & `title`.
-  - An independent `std::unique_ptr<Replica> replica`.
-  - A list of active `std::shared_ptr<Session> sessions`.
-  - A table of active collaborator metadata `unordered_map<uint32_t, CollaboratorInfo>`.
-  - Persistence dirty tracking flag `isDirty`.
-- **Isolation Guarantee**: Messages (operations, presence, cursors) sent to room $A$ are never broadcast or leaked to room $B$.
-- **Non-Echo Broadcast**: Messages are forwarded to all connected sessions in the room *excluding* the originating sender session.
+### Rooms (`DocumentHub`)
+- `open_room(doc_id, create)` loads a room from storage or, only if `create` is true, makes a new one and saves it. A plain `join` of a missing room returns `room_not_found` (#44, PR #48).
+- Each `DocumentRoom` holds `doc_id`, `title`, a `Replica(0)`, its `sessions`, `collaborators` (site id, name, color, status), `is_dirty` and a pending `save_handle`.
+- Room isolation: messages for room A are only sent to sessions in room A.
+- Non-echo relay: `op`, `cursor` and `presence` are forwarded unchanged to every other session in the room.
+- Rooms are never unloaded from memory (#12).
+
+### Persistence
+- `_persist` marks the room dirty and schedules a save `save_delay` (0.5 s) later; ops in that window share one write (PR #61).
+- Saves also happen when a session leaves a dirty room, on an explicit `save` message, and on shutdown.
+- `FileRepository` writes `<docId>.tmp` and replaces `<docId>.json` with `os.replace`.
+
+### Site ids (`SiteIdAllocator`)
+- The server is the authority on site ids so two live clients never mint the same character id. Ids start at 1000, are persisted in `<dataDir>/site-ids.state` and are never reused.
 
 ---
 
@@ -123,30 +106,28 @@ If network reordering causes an operation `op` to arrive whose parent `afterId` 
 
 ### Component Hierarchy
 ```
-App.jsx (Root State, Site ID, Active Room, CRDT Engine Lifecycle)
-├── WasmStatusBanner.jsx (WASM vs JS Fallback Indicator)
-├── Toolbar.jsx (Document Title, Connection Status Pill, Collaborator Counter, Invite Button)
-├── <main className="app-main">
-│   ├── Sidebar.jsx (Workspaces, Shared Documents, Join Room Dialog)
-│   ├── Editor.jsx (Dynamic Line Gutter, Monospace Surface, Floating Remote Cursors)
-│   └── CollaboratorsPanel.jsx (Self Card, Collaborator List, Live Activity Log)
-└── ShareModal.jsx (Room Copy Link / URL Sharing)
+App.jsx (site id, active room, documents list, theme, text diffing, engine lifecycle)
+├── Background3D.jsx (decorative backdrop)
+├── Toolbar.jsx (title, connection status, collaborator count, invite)
+├── (persistence / room error banners)
+├── <div className="app-body">
+│   ├── Sidebar.jsx (documents, create / join room)
+│   ├── <main className="editor-workspace">
+│   │   ├── EngineStatusBanner.jsx (engine label, character count, queued ops)
+│   │   └── Editor.jsx (line gutter, text surface, remote cursor flags)
+│   └── CollaboratorsPanel.jsx (self card, collaborators, activity feed)
+└── ShareModal.jsx (room link)
 ```
 
-### Dual-Mode Engine Bridge (`engineBridge.js`)
-- Exposes uniform API: `localInsertAfter()`, `applyOperation()`, `getText()`, `getIdAt()`, `size()`, `loadSnapshot()`.
-- On startup, attempts asynchronous import of `window.CollabPadWasm`.
-- When available: Instantiates `new window.CollabPadWasm.Replica(siteId)` and routes all calls to C++ WebAssembly.
-- When unavailable: Uses native JavaScript class `Sequence` mirroring the exact C++ algorithm with identical behavior.
+### Engine (`engineBridge.js`)
+- `EngineBridge` exposes `localInsertAfter`, `localInsertAtBeginning`, `localDelete`, `localDeleteAt`, `applyOperation`, `applyDelete`, `getText`, `getIdAt`, `findIndex`, `size`, `visibleSize`, `loadSnapshot`, `mergeSnapshot`, `setSiteId`.
+- `App.jsx` compares old and new textarea text (common prefix/suffix) and emits one delete op per removed character and one insert op per added character (#4).
 
-### Network Resiliency & State Reconciliation (`useCollabSocket.js`)
-- **Bounded Exponential Backoff**:
-  - Starts at 1000ms delay.
-  - Multiplier $1.8 \times$ with random jitter (0–400ms).
-  - Capped at a maximum ceiling of 15,000ms.
-- **Offline Edit Buffering**:
-  - Edits performed while disconnected are buffered in `offlineQueueRef`.
-  - Upon reconnection and receiving `"type": "joined"`, all queued edits are flushed to the server.
-- **Authoritative Snapshot Synchronization**:
-  - On room join, the server provides the current authoritative snapshot.
-  - The client merges missing operations without duplicating characters.
+### Rooms in the client
+- Room ids follow the server rule `^[A-Za-z0-9_-]{1,64}$`; the room comes from the `?room=` URL parameter (default `demo`).
+- New rooms get a random id from `crypto.getRandomValues` (`doc-<12 hex>`) and are joined with `create: true`; other rooms use a plain join and fall back to the last joined room on `error`.
+
+### Network resilience (`useCollabSocket.js`)
+- **Backoff**: starts at 1000 ms, next delay `x1.8` plus 0-400 ms jitter, capped at 15 000 ms; reset on connect.
+- **Offline queue**: ops made while disconnected are kept in `offlineQueueRef` (memory only) and flushed after the next `joined`.
+- **Join handling**: adopts the server-assigned `siteId`, loads the snapshot from `joined`, flushes the queue, then announces presence.
