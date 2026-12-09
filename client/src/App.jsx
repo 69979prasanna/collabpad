@@ -9,6 +9,7 @@ import { EngineStatusBanner } from './components/EngineStatusBanner';
 import { Background3D } from './components/Background3D';
 import { useCollabSocket } from './hooks/useCollabSocket';
 import { EngineBridge, CharId } from './engine/engineBridge';
+import { importFile, ImportError } from './lib/fileImport';
 
 // Default documents loaded on first visit
 const DEFAULT_DOCUMENTS = [
@@ -117,6 +118,9 @@ export default function App() {
   const roomsToCreateRef = useRef(new Set(DEFAULT_DOCUMENTS.map((d) => d.id)));
   // Last room the server confirmed, to fall back to when a join is refused.
   const lastJoinedRef = useRef(null);
+  // Uploaded files waiting to become rooms: docId -> { text, title }.
+  const uploadsRef = useRef(new Map());
+  const [uploadingName, setUploadingName] = useState(null);
 
   const [documents, setDocuments] = useState(loadSavedDocuments);
   const [isShareOpen, setIsShareOpen] = useState(false);
@@ -176,12 +180,14 @@ export default function App() {
   }, []);
 
   // Track a room in the documents list once the server has let us in
-  const handleJoined = useCallback((docId) => {
+  const handleJoined = useCallback((docId, serverTitle) => {
     lastJoinedRef.current = docId;
     roomsToCreateRef.current.delete(docId);
+    uploadsRef.current.delete(docId);
     setDocuments((prev) => {
       if (prev.some((d) => d.id === docId)) return prev;
-      const updated = [...prev, { id: docId, title: `Room #${docId}` }];
+      const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
+      const updated = [...prev, { id: docId, title }];
       saveDocuments(updated);
       return updated;
     });
@@ -190,6 +196,8 @@ export default function App() {
   // The server refused the join: say why and go back to the last good room
   const handleJoinError = useCallback((err) => {
     const failedId = err.docId || activeDocId;
+    roomsToCreateRef.current.delete(failedId);
+    uploadsRef.current.delete(failedId);
     setRoomError(
       err.code === 'room_not_found'
         ? `Room "${failedId}" was not found. Check the id or ask for a new invite link.`
@@ -292,6 +300,7 @@ export default function App() {
     onSync: handleSync,
     onSiteIdAssigned: handleSiteIdAssigned,
     createRoom: roomsToCreateRef.current.has(activeDocId),
+    createWith: uploadsRef.current.get(activeDocId) || null,
     onJoined: handleJoined,
     onJoinError: handleJoinError,
   });
@@ -420,6 +429,26 @@ export default function App() {
     setRoomInUrl(newId);
   }, [documents]);
 
+  // Upload a file as a new document: read its text in the browser, then ask
+  // the server to create a room holding it (one message, saved once).
+  const handleUploadDoc = useCallback(async (file) => {
+    setRoomError(null);
+    setUploadingName(file.name);
+    try {
+      const { text, title } = await importFile(file);
+      const newId = newRoomId();
+      uploadsRef.current.set(newId, { text, title });
+      roomsToCreateRef.current.add(newId);
+      setActiveDocId(newId);
+      setRoomInUrl(newId);
+    } catch (err) {
+      setRoomError(err instanceof ImportError ? err.message : `"${file.name}" could not be imported.`);
+      if (!(err instanceof ImportError)) console.error('[Upload]', err);
+    } finally {
+      setUploadingName(null);
+    }
+  }, []);
+
   // Join an existing room. It is added to the list only once the server
   // confirms it exists (handleJoined); otherwise handleJoinError reports it.
   const handleJoinRoom = useCallback((roomId) => {
@@ -506,6 +535,8 @@ export default function App() {
           activeDocId={activeDocId}
           onSelectDoc={handleSelectDoc}
           onCreateDoc={handleCreateDoc}
+          onUploadDoc={handleUploadDoc}
+          uploadingName={uploadingName}
           onJoinRoom={handleJoinRoom}
           isOpen={isLeftSidebarOpen}
           onClose={() => setIsLeftSidebarOpen(false)}
