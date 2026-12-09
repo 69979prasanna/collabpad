@@ -16,9 +16,17 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 from websockets import broadcast as ws_broadcast
 
-from crdt import CharId, DeletionOp, DocumentSnapshot, InsertionOp, Replica, as_char_id, _as_uint
+from crdt import (CharId, Character, DeletionOp, DocumentSnapshot, InsertionOp, Replica,
+                  as_char_id, _as_uint)
 from repository import FileRepository
 from snapshot import dumps
+
+
+def utf16_units(text: str) -> List[str]:
+    """Split text the way the browser engine does: one node per UTF-16 code
+    unit, so an astral character (e.g. an emoji) becomes two surrogate nodes."""
+    raw = text.encode("utf-16-le", "surrogatepass")
+    return [raw[i:i + 2].decode("utf-16-le", "surrogatepass") for i in range(0, len(raw), 2)]
 
 
 @dataclass
@@ -64,6 +72,29 @@ class DocumentHub:
         self.rooms: Dict[str, DocumentRoom] = {}
 
     # -- rooms ------------------------------------------------------------
+    def room_exists(self, doc_id: str) -> bool:
+        return doc_id in self.rooms or (self.repository is not None
+                                        and self.repository.exists(doc_id))
+
+    def create_room_with_text(self, doc_id: str, title: str, text: str) -> DocumentRoom:
+        """Create a new room whose content is `text` (an uploaded file), written
+        by the server replica (site 0) as one chain and saved once."""
+        units = utf16_units(text)
+        chars = []
+        after = CharId.root()
+        for clock, value in enumerate(units, start=1):
+            cid = CharId(0, clock)
+            chars.append(Character(cid, after, value, False))
+            after = cid
+        room = DocumentRoom(doc_id=doc_id, title=title or doc_id, replica=Replica(0))
+        room.replica.load_snapshot(DocumentSnapshot(doc_id, room.title, len(units), chars))
+        if self.repository is not None:
+            self.repository.save(room.replica.create_snapshot(doc_id, room.title))
+        self.rooms[doc_id] = room
+        print(f'[Hub] Created document "{doc_id}" from an upload ({len(units)} characters).',
+              flush=True)
+        return room
+
     def open_room(self, doc_id: str, create: bool = False) -> Optional[DocumentRoom]:
         """Return the room, loading it from storage if needed. A room that does
         not exist yet is only created when `create` is true; otherwise None."""
