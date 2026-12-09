@@ -29,5 +29,5 @@ python -m pip install -r requirements-dev.txt
 cd client && npm ci && npx playwright install chromium
 ```
 
-## Known gaps (marked `xfail`)
-`tests/api/test_protocol.py` has two `xfail` tests for #44: joining an unknown or invalid room should return an error. They start passing, and then must have the marker removed, once #44 is fixed.
+## Known gaps
+None are marked `xfail` right now. If a test documents a bug that is not fixed yet, mark it `@pytest.mark.xfail(strict=True, reason="#<issue>: ...")` so it starts failing (and the marker must be removed) once the bug is fixed.
