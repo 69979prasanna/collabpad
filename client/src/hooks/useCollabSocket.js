@@ -365,12 +365,19 @@ export function useCollabSocket({
           }
         };
 
+        // A socket from a closed effect (room switch, React StrictMode's
+        // double mount) can report its close after the new socket is up;
+        // it must not mark the live connection as offline.
+        const isStale = () => isCancelled || wsRef.current !== ws;
+
         ws.onerror = (error) => {
+          if (isStale()) return;
           console.warn('[WebSocket] Error encountered:', error);
           setConnectionStatus('offline');
         };
 
         ws.onclose = () => {
+          if (isStale()) return;
           console.log('[WebSocket] Connection closed.');
           setConnectionStatus('offline');
           setSessionId(null);
