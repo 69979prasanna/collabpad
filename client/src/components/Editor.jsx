@@ -1,147 +1,268 @@
 // client/src/components/Editor.jsx
-import React, { useRef, useMemo } from 'react';
+// The editing surface. A plain <textarea> stays the single source of input (so
+// the RGA diffing in App is unchanged); behind it a "mirror" renders the same
+// text line by line with identical typography. The mirror gives line numbers
+// that follow wrapped lines, the current-line highlight, and exact positions
+// for remote carets and selections (measured with DOM Ranges).
+import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
+// Line (1-based) and column (0-based) of a string offset.
+export function lineColAt(text, pos) {
+  let line = 1;
+  let lineStart = 0;
+  for (let i = 0; i < pos && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) {
+      line++;
+      lineStart = i + 1;
+    }
+  }
+  return { line, col: Math.max(0, pos - lineStart) };
+}
+
+const Row = memo(function Row({ number, text, current }) {
+  return (
+    <div className={`editor-row ${current ? 'is-current' : ''}`}>
+      <span className="editor-ln">{number}</span>
+      <span className="editor-line-text">{text}</span>
+    </div>
+  );
+});
 
 export function Editor({
   text,
   onLocalTextChange,
   remoteCursors = {},
   onCursorChange,
+  onCaretChange,
+  wrap = true,
+  lineNumbers = true,
 }) {
   const textareaRef = useRef(null);
-  const gutterRef = useRef(null);
+  const surfaceRef = useRef(null);
+  const mirrorRef = useRef(null);
+  const [caretLine, setCaretLine] = useState(1);
+  const [focused, setFocused] = useState(false);
+  const [layoutTick, setLayoutTick] = useState(0);
+  const [marks, setMarks] = useState([]);
 
-  // Synchronize scroll between gutter and textarea
-  const handleScroll = (e) => {
-    if (gutterRef.current) {
-      gutterRef.current.scrollTop = e.target.scrollTop;
+  const lines = useMemo(() => text.split('\n'), [text]);
+  const digits = String(lines.length).length;
+
+  // Re-measure remote carets when the surface changes size (window, sidebars)
+  useLayoutEffect(() => {
+    const el = surfaceRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    let frame = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setLayoutTick((t) => t + 1));
+    });
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+    };
+  }, []);
+
+  // Position of (line, col) relative to the surface, measured on the mirror.
+  const measure = useCallback((line, col) => {
+    const mirror = mirrorRef.current;
+    const surface = surfaceRef.current;
+    if (!mirror || !surface) return null;
+    const row = mirror.children[line - 1];
+    if (!row) return null;
+    const span = row.lastChild;
+    const base = surface.getBoundingClientRect();
+    const node = span.firstChild;
+    let rect;
+    if (node) {
+      const range = document.createRange();
+      const offset = Math.min(col, node.length);
+      range.setStart(node, offset);
+      range.setEnd(node, offset);
+      const rects = range.getClientRects();
+      rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    } else {
+      rect = span.getBoundingClientRect();
     }
-  };
+    const lineHeight = parseFloat(getComputedStyle(span).lineHeight) || rect.height || 20;
+    // A collapsed range reports the glyph box; centre the caret on the line box.
+    const top = node ? rect.top + rect.height / 2 - lineHeight / 2 : rect.top;
+    return { left: rect.left - base.left, top: top - base.top, height: lineHeight };
+  }, []);
 
-  // Generate line numbers
-  const linesCount = useMemo(() => {
-    return Math.max(1, text.split('\n').length);
-  }, [text]);
-
-  const lineNumbers = useMemo(() => {
-    const lines = [];
-    for (let i = 1; i <= linesCount; ++i) {
-      lines.push(i);
+  // Highlight rectangles for a selection between two (line, col) points.
+  const measureSelection = useCallback((a, b) => {
+    const mirror = mirrorRef.current;
+    const surface = surfaceRef.current;
+    if (!mirror || !surface) return [];
+    const [start, end] =
+      a.line < b.line || (a.line === b.line && a.col <= b.col) ? [a, b] : [b, a];
+    const base = surface.getBoundingClientRect();
+    const out = [];
+    const range = document.createRange();
+    for (let ln = start.line; ln <= end.line; ln++) {
+      const row = mirror.children[ln - 1];
+      if (!row) break;
+      const span = row.lastChild;
+      const node = span.firstChild;
+      if (!node) {
+        const r = span.getBoundingClientRect();
+        out.push({ left: r.left - base.left, top: r.top - base.top, width: 6, height: r.height });
+        continue;
+      }
+      const from = ln === start.line ? Math.min(start.col, node.length) : 0;
+      const to = ln === end.line ? Math.min(end.col, node.length) : node.length;
+      if (to <= from && ln !== end.line) continue;
+      range.setStart(node, from);
+      range.setEnd(node, Math.max(from, to));
+      for (const r of range.getClientRects()) {
+        if (r.width > 0) {
+          out.push({ left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height });
+        }
+      }
     }
-    return lines;
-  }, [linesCount]);
+    return out;
+  }, []);
 
-  // Track cursor position
-  const updateCursor = () => {
-    if (!textareaRef.current || !onCursorChange) return;
-    const pos = textareaRef.current.selectionStart || 0;
-    const textUpToCursor = text.substring(0, pos);
-    const lines = textUpToCursor.split('\n');
-    const line = lines.length;
-    const col = lines[lines.length - 1].length;
+  // Clamp a remote (line, col) to this replica's text
+  const clamp = useCallback(
+    (line, col) => {
+      const l = Math.min(Math.max(1, line | 0), lines.length);
+      return { line: l, col: Math.min(Math.max(0, col | 0), lines[l - 1].length) };
+    },
+    [lines]
+  );
 
-    onCursorChange({ line, col, index: pos });
-  };
+  useLayoutEffect(() => {
+    const next = [];
+    for (const [siteId, rc] of Object.entries(remoteCursors)) {
+      if (!rc || !rc.cursor || !rc.cursor.line) continue;
+      const head = clamp(rc.cursor.line, rc.cursor.col);
+      const caret = measure(head.line, head.col);
+      if (!caret) continue;
+      let selection = [];
+      const anchor = rc.cursor.anchor;
+      if (anchor && anchor.line) {
+        selection = measureSelection(clamp(anchor.line, anchor.col), head);
+      }
+      next.push({ siteId, name: rc.name, color: rc.color, lastSeen: rc.lastSeen, caret, selection });
+    }
+    setMarks(next);
+  }, [remoteCursors, lines, wrap, lineNumbers, layoutTick, measure, measureSelection, clamp]);
+
+  // Track and broadcast the local caret (and selection anchor, if any)
+  const reportCaret = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const value = ta.value;
+    const backward = ta.selectionDirection === 'backward';
+    const caretPos = backward ? ta.selectionStart : ta.selectionEnd;
+    const anchorPos = backward ? ta.selectionEnd : ta.selectionStart;
+    const head = lineColAt(value, caretPos);
+    setCaretLine(head.line);
+    if (onCaretChange) {
+      onCaretChange({ ...head, selected: Math.abs(ta.selectionEnd - ta.selectionStart) });
+    }
+    if (onCursorChange) {
+      const cursor = { line: head.line, col: head.col, index: caretPos };
+      if (anchorPos !== caretPos) cursor.anchor = lineColAt(value, anchorPos);
+      onCursorChange(cursor);
+    }
+  }, [onCursorChange, onCaretChange]);
 
   const handleChange = (e) => {
-    const newText = e.target.value;
-    const cursor = e.target.selectionStart;
-    onLocalTextChange(newText, cursor);
-    updateCursor();
+    onLocalTextChange(e.target.value, e.target.selectionStart);
+    reportCaret();
+  };
+
+  // The textarea never scrolls itself; the surrounding pane scrolls instead.
+  const pinScroll = (e) => {
+    if (e.target.scrollTop) e.target.scrollTop = 0;
+    if (wrap && e.target.scrollLeft) e.target.scrollLeft = 0;
   };
 
   return (
-    <div className="editor-container">
-      {/* Line Numbers Gutter */}
-      <div className="editor-gutter" ref={gutterRef} aria-hidden="true">
-        {lineNumbers.map((num) => (
-          <div key={num}>{num}</div>
-        ))}
-      </div>
+    <div className="editor-scroll">
+      <div
+        ref={surfaceRef}
+        className={`editor-surface ${wrap ? 'is-wrap' : 'is-nowrap'} ${lineNumbers ? '' : 'no-gutter'} ${
+          focused ? 'is-focused' : ''
+        }`}
+        style={{ '--gutter-digits': digits }}
+      >
+        <div className="editor-mirror" ref={mirrorRef} aria-hidden="true">
+          {lines.map((line, i) => (
+            <Row key={i} number={i + 1} text={line} current={focused && caretLine === i + 1} />
+          ))}
+        </div>
 
-      {/* Editor Content Surface */}
-      <div className="editor-textarea-wrapper">
+        <div className="editor-marks editor-marks-below" aria-hidden="true">
+          {marks.flatMap((m) =>
+            m.selection.map((r, i) => (
+              <div
+                key={`${m.siteId}-${i}`}
+                className="remote-selection"
+                style={{ left: r.left, top: r.top, width: r.width, height: r.height, '--peer': m.color }}
+              />
+            ))
+          )}
+        </div>
+
         <textarea
           ref={textareaRef}
           className="editor-textarea"
           value={text}
           onChange={handleChange}
-          onSelect={updateCursor}
-          onKeyUp={updateCursor}
-          onClick={updateCursor}
-          onScroll={handleScroll}
+          onSelect={reportCaret}
+          onKeyUp={reportCaret}
+          onClick={reportCaret}
+          onFocus={() => {
+            setFocused(true);
+            reportCaret();
+          }}
+          onBlur={() => setFocused(false)}
+          onScroll={pinScroll}
+          wrap={wrap ? 'soft' : 'off'}
           spellCheck={false}
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
           data-gramm="false"
-          placeholder="Start typing ordinary text or source code here..."
           aria-label="Code and text collaborative editor"
+          aria-multiline="true"
         />
 
-        {/* Empty state (decorative; clicks pass through to the textarea) */}
         {!text && (
           <div className="editor-empty" aria-hidden="true">
-            <div className="hero-copy">
-              <div className="hero-eyebrow">
-                Real-time
-                <br />
-                Conflict-free
-                <br />
-                Together
-              </div>
-              <h2 className="hero-title">
-                <span className="hero-script">Write</span>
-                <span className="hero-serif">Every</span>
-                <span className="hero-sans">Moment</span>
-              </h2>
-              <p className="hero-sub">
-                Start typing. Every keystroke merges live for everyone in this room.
-              </p>
-              <div className="hero-stats">
-                <div className="hero-stat">
-                  <strong>RGA</strong>
-                  <span>Conflict-free merge</span>
-                </div>
-                <div className="hero-stat">
-                  <strong>LIVE</strong>
-                  <span>Shared cursors</span>
-                </div>
-                <div className="hero-stat">
-                  <strong>OFFLINE</strong>
-                  <span>Edits buffered &amp; synced</span>
-                </div>
-              </div>
-            </div>
-            <div className="hero-visual">
-              <div className="hero-orbit hero-orbit-1" />
-              <div className="hero-orbit hero-orbit-2" />
-              <img className="editor-empty-logo" src="/logo-192.png" alt="" width="104" height="104" />
-            </div>
+            <p className="editor-empty-title">Start writing</p>
+            <p className="editor-empty-body">
+              Type or paste text. Everyone in this room sees each change as it happens.
+            </p>
+            <p className="editor-empty-keys">
+              <kbd>Ctrl</kbd> <kbd>B</kbd> documents
+              <span className="dot-sep" />
+              <kbd>Ctrl</kbd> <kbd>.</kbd> people
+            </p>
           </div>
         )}
 
-        {/* Remote Cursors Floating Display */}
-        {Object.entries(remoteCursors).map(([siteId, rc]) => {
-          if (!rc.cursor) return null;
-          // Approximate position: line height 22px, padding top 16px
-          const top = 16 + (rc.cursor.line - 1) * 22;
-          const left = 16 + (rc.cursor.col || 0) * 8.4; // approx char width in JetBrains Mono
-
-          return (
+        <div className="editor-marks editor-marks-above" aria-hidden="true">
+          {marks.map((m) => (
             <div
-              key={siteId}
-              className="remote-cursor-flag"
-              style={{
-                top: `${top}px`,
-                left: `${left}px`,
-                '--cursor-color': rc.color || '#6366f1',
-              }}
+              key={m.siteId}
+              className="remote-caret"
+              style={{ left: m.caret.left, top: m.caret.top, height: m.caret.height, '--peer': m.color }}
             >
-              <div className="cursor-line" />
-              <div className="cursor-tag">{rc.name}</div>
+              <span
+                key={m.lastSeen}
+                className={`remote-caret-tag ${m.caret.top < 24 ? 'is-below' : ''}`}
+              >
+                {m.name}
+              </span>
             </div>
-          );
-        })}
+          ))}
+        </div>
       </div>
     </div>
   );
