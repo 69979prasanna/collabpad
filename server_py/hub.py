@@ -1,22 +1,32 @@
 """
 server_py/hub.py
 ----------------
-Document rooms, presence and CRDT persistence (ported from the former C++ DocumentHub).
+Document rooms, presence and CRDT persistence.
 
-Everything runs on one asyncio event loop, so like the C++ select() loop it
-needs no locking. Each op is applied to the room's server replica (site 0) and
-persisted immediately, matching the current C++ behaviour.
+Everything runs on one asyncio event loop, so it needs no locking. Each op is
+applied to the room's server replica (site 0); changed rooms are saved at most
+once per `save_delay` seconds, and always when the last user leaves or the
+server shuts down.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from websockets import broadcast as ws_broadcast
 
-from crdt import CharId, DeletionOp, DocumentSnapshot, InsertionOp, Replica, as_char_id, _as_uint
+from crdt import (CharId, Character, DeletionOp, DocumentSnapshot, InsertionOp, Replica,
+                  as_char_id, _as_uint)
 from repository import FileRepository
 from snapshot import dumps
+
+
+def utf16_units(text: str) -> List[str]:
+    """Split text the way the browser engine does: one node per UTF-16 code
+    unit, so an astral character (e.g. an emoji) becomes two surrogate nodes."""
+    raw = text.encode("utf-16-le", "surrogatepass")
+    return [raw[i:i + 2].decode("utf-16-le", "surrogatepass") for i in range(0, len(raw), 2)]
 
 
 @dataclass
@@ -45,38 +55,79 @@ class DocumentRoom:
     sessions: Dict[int, Session] = field(default_factory=dict)
     collaborators: Dict[int, CollaboratorInfo] = field(default_factory=dict)
     is_dirty: bool = False
+    save_handle: Optional[asyncio.TimerHandle] = None  # pending debounced save
+
+
+DEFAULT_SAVE_DELAY = 0.5  # seconds; edits within this window share one disk write
 
 
 class DocumentHub:
-    def __init__(self, repository: Optional[FileRepository] = None):
+    def __init__(self, repository: Optional[FileRepository] = None,
+                 send_many: Callable[[Iterable[object], str], None] = ws_broadcast,
+                 save_delay: float = DEFAULT_SAVE_DELAY):
+        # send_many delivers one message to many connections; tests pass a fake.
         self.repository = repository
+        self.save_delay = save_delay
+        self.send_many = send_many
         self.rooms: Dict[str, DocumentRoom] = {}
 
     # -- rooms ------------------------------------------------------------
-    def _get_or_create_room(self, doc_id: str) -> DocumentRoom:
+    def room_exists(self, doc_id: str) -> bool:
+        return doc_id in self.rooms or (self.repository is not None
+                                        and self.repository.exists(doc_id))
+
+    def create_room_with_text(self, doc_id: str, title: str, text: str) -> DocumentRoom:
+        """Create a new room whose content is `text` (an uploaded file), written
+        by the server replica (site 0) as one chain and saved once."""
+        units = utf16_units(text)
+        chars = []
+        after = CharId.root()
+        for clock, value in enumerate(units, start=1):
+            cid = CharId(0, clock)
+            chars.append(Character(cid, after, value, False))
+            after = cid
+        room = DocumentRoom(doc_id=doc_id, title=title or doc_id, replica=Replica(0))
+        room.replica.load_snapshot(DocumentSnapshot(doc_id, room.title, len(units), chars))
+        if self.repository is not None:
+            self.repository.save(room.replica.create_snapshot(doc_id, room.title))
+        self.rooms[doc_id] = room
+        print(f'[Hub] Created document "{doc_id}" from an upload ({len(units)} characters).',
+              flush=True)
+        return room
+
+    def open_room(self, doc_id: str, create: bool = False) -> Optional[DocumentRoom]:
+        """Return the room, loading it from storage if needed. A room that does
+        not exist yet is only created when `create` is true; otherwise None."""
         room = self.rooms.get(doc_id)
         if room is not None:
             return room
 
-        room = DocumentRoom(doc_id=doc_id, title=doc_id, replica=Replica(0))
         repo = self.repository
-        if repo is not None:
-            if repo.exists(doc_id):
-                snap = repo.load(doc_id)
-                if snap is not None:
-                    room.replica.load_snapshot(snap)
-                    room.title = snap.title or doc_id
-                    print(f'[Hub] Restored document "{doc_id}" with {len(snap.characters)} '
-                          "characters from storage.", flush=True)
-            else:
-                repo.save(room.replica.create_snapshot(doc_id, room.title))
-                print(f'[Hub] Created new persistent document room "{doc_id}".', flush=True)
+        exists = repo is not None and repo.exists(doc_id)
+        if not exists and not create:
+            return None
+
+        room = DocumentRoom(doc_id=doc_id, title=doc_id, replica=Replica(0))
+        if exists:
+            snap = repo.load(doc_id)
+            if snap is not None:
+                room.replica.load_snapshot(snap)
+                room.title = snap.title or doc_id
+                print(f'[Hub] Restored document "{doc_id}" with {len(snap.characters)} '
+                      "characters from storage.", flush=True)
+        elif repo is not None:
+            repo.save(room.replica.create_snapshot(doc_id, room.title))
+            print(f'[Hub] Created new persistent document room "{doc_id}".', flush=True)
 
         self.rooms[doc_id] = room
         return room
 
-    def join(self, doc_id: str, session: Session) -> DocumentSnapshot:
-        room = self._get_or_create_room(doc_id)
+    def join(self, doc_id: str, session: Session, create: bool = False) -> Optional[DocumentSnapshot]:
+        """Add the session to the room and return its snapshot, or None if the
+        room does not exist and `create` is false."""
+        room = self.open_room(doc_id, create)
+        if room is None:
+            return None
         room.sessions[session.id] = session
         if session.site_id != 0:
             room.collaborators[session.id] = CollaboratorInfo(
@@ -131,7 +182,7 @@ class DocumentHub:
 
         targets = [s.ws for sid, s in room.sessions.items() if sid != sender_id]
         if targets:
-            ws_broadcast(targets, raw)  # skips connections that are not open
+            self.send_many(targets, raw)  # skips connections that are not open
 
     def _apply_op(self, room: DocumentRoom, msg: dict) -> None:
         op = msg.get("op")
@@ -159,28 +210,49 @@ class DocumentHub:
             self._persist(room, "edit")
 
     def _persist(self, room: DocumentRoom, what: str) -> None:
+        """Mark the room changed and save it soon. Edits arriving within
+        `save_delay` seconds share one disk write, so a burst of keystrokes (or
+        deleting a large selection) no longer rewrites the file once per
+        character and blocks the server (#4)."""
         room.is_dirty = True
         if self.repository is None:
             return
-        if not self.repository.save(room.replica.create_snapshot(room.doc_id, room.title)):
-            print(f'[Hub] WARNING: Failed to persist {what} to document "{room.doc_id}"', flush=True)
-        room.is_dirty = False
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None  # no event loop (unit tests, scripts): save right away
+        if loop is None or self.save_delay <= 0:
+            self._flush_room(room.doc_id, what)
+        elif room.save_handle is None:
+            room.save_handle = loop.call_later(self.save_delay, self._flush_room, room.doc_id, what)
+
+    def _flush_room(self, doc_id: str, what: str = "edits") -> None:
+        room = self.rooms.get(doc_id)
+        if room is None:
+            return
+        room.save_handle = None
+        if room.is_dirty and not self.save_document(doc_id):
+            print(f'[Hub] WARNING: Failed to persist {what} to document "{doc_id}"', flush=True)
 
     # -- persistence helpers ----------------------------------------------
-    def get_snapshot(self, doc_id: str) -> DocumentSnapshot:
-        room = self._get_or_create_room(doc_id)
-        return room.replica.create_snapshot(room.doc_id, room.title)
+    def get_snapshot(self, doc_id: str) -> Optional[DocumentSnapshot]:
+        room = self.open_room(doc_id)
+        return room.replica.create_snapshot(room.doc_id, room.title) if room else None
 
     def save_document(self, doc_id: str) -> bool:
         room = self.rooms.get(doc_id)
         if self.repository is None or room is None:
             return False
+        if room.save_handle is not None:  # saving now covers the pending save
+            room.save_handle.cancel()
+            room.save_handle = None
         ok = self.repository.save(room.replica.create_snapshot(doc_id, room.title))
         if ok:
             room.is_dirty = False
         return ok
 
     def flush_all(self) -> None:
+        """Save every room with unsaved edits (on shutdown)."""
         for doc_id, room in list(self.rooms.items()):
             if room.is_dirty:
                 self.save_document(doc_id)

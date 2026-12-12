@@ -2,9 +2,12 @@
 
 **Status**: Active  
 **Milestone**: Milestone 2 (Production Hardening & Advanced CRDT)  
-**Current Phase**: Phase 7 (Asynchronous & Debounced Disk Persistence)  
-**Current State**: READY FOR EXECUTION (Phase 6 Completed & Verified; Phase 7 Planned & Bounded)  
-**Last Audit**: October 2026
+**Current Phase**: None authorised (Phase 7 Completed & Verified)  
+**Current State**: AWAITING NEXT PHASE APPROVAL — next candidates: Phase 8 (Batch Operations, issue #4) or security hardening (tracking issue #42)  
+**Last Audit**: 2026-12-05
+
+> [!NOTE]
+> **Stack change**: CollabPad is now Python + JavaScript only. The C++ WebSocket server was replaced by a Python asyncio server (`server_py/`) on 2026-11-30, and the C++ CRDT core, phase demo executables, WebAssembly bindings and CMake build were deleted in PR #46 (2026-12-03). Phase rows below keep their history; their evidence points at the tests that exist today.
 
 ---
 
@@ -12,76 +15,64 @@
 
 | Phase | Description | Status | Evidence Level | Verification Evidence |
 |---|---|---|---|---|
-| **Phase 1** | Sequential CRDT Engine & Lamport Clock | **COMPLETED** | **VERIFIED** | `collabpad_demo.exe` passes; sequential convergence confirmed. |
-| **Phase 2** | RGA Concurrency Engine & Dependency Buffer | **COMPLETED** | **VERIFIED** | `collabpad_phase2_demo.exe` passes; concurrent sibling ordering and causal buffering confirmed. |
-| **Phase 3** | Winsock2 Native WebSocket Server & Room Relay | **COMPLETED** | **VERIFIED** | `tests/test_server.py` passes; RFC 6455 handshake, frame unmasking, non-echo broadcast confirmed. |
-| **Phase 4** | React Web Application & Live Presence | **COMPLETED** | **VERIFIED** | `client/` builds via `npm run build`; `tests/test_collab_e2e.py` passes multi-client cursors and presence. |
-| **Phase 5** | Durable Persistence, Crash Recovery & WASM Bridge | **COMPLETED** | **VERIFIED** | `tests/test_phase5.py` passes 10/10 tests including server restart and crash recovery. |
-| **Phase 6** | RGA Deletion & Tombstone Tracking | **COMPLETED** | **VERIFIED** | `collabpad_phase6_demo.exe` (6/6 passed) and `tests/test_deletion.py` (7/7 passed); zero ghost characters. |
-| **Phase 7** | Asynchronous & Debounced Disk Persistence | **IN-PLANNING / READY** | **PLANNED** | Approved plan in `.planning/phases/07-asynchronous-debounced-persistence/PLAN.md`. Declarations in `DocumentHub.hpp` verified; cpp implementation pending. |
-| **Phase 8** | Batch Operations & Paste Optimization | **NOT STARTED** | **PLANNED** | Scheduled in Roadmap for Milestone 2. |
-| **Phase 9** | Multi-Byte UTF-8 & Unicode Support | **NOT STARTED** | **PLANNED** | Scheduled in Roadmap for Milestone 2. |
-| **Phase 10**| High-Concurrency Event Loop & Security | **NOT STARTED** | **PLANNED** | Scheduled in Roadmap for Milestone 2. |
+| **Phase 1** | Sequential CRDT Engine & Lamport Clock | **COMPLETED** | **VERIFIED** | Originally verified with a C++ demo (removed in #46). Now covered by `tests/unit/test_crdt.py` (clock, `CharId` ordering) and `client/src/engine/engineBridge.test.js`. |
+| **Phase 2** | RGA Concurrency Engine & Dependency Buffer | **COMPLETED** | **VERIFIED** | Originally verified with a C++ demo (removed in #46). Now covered by `tests/unit/test_crdt.py` (concurrent siblings, delivery-order convergence, out-of-order buffering), shared vectors `tests/vectors/rga_vectors.json` run by both pytest and Vitest, and `tests/api/test_editing.py`. |
+| **Phase 3** | WebSocket Server & Room Relay | **COMPLETED** | **VERIFIED** | Originally a hand-written C++ server (replaced 2026-11-30). Now the Python `websockets` server in `server_py/main.py` + `server_py/hub.py`; covered by `tests/api/test_protocol.py` (non-echo relay, room isolation, presence, bad/oversized frames) and `tests/unit/test_hub.py`. |
+| **Phase 4** | React Web Application & Live Presence | **COMPLETED** | **VERIFIED** | `client/` builds in CI (`npm run build`); Playwright `client/e2e/collab.spec.js` covers two users typing, deletions, collaborators appearing/disappearing and reload restore. |
+| **Phase 5** | Durable Persistence & Crash Recovery | **COMPLETED** | **VERIFIED** | `server_py/repository.py` (atomic `.tmp` + `os.replace`), `server_py/snapshot.py`; covered by `tests/unit/test_repository.py`, `tests/unit/test_snapshot.py` and `tests/api/test_persistence.py` (crash + restart, reconnect catch-up). The WASM bridge part of this phase was removed in #46. |
+| **Phase 6** | RGA Deletion & Tombstone Tracking | **COMPLETED** | **VERIFIED** | Originally implemented in C++; now in `server_py/crdt.py` and `client/src/engine/engineBridge.js`. Covered by `tests/unit/test_crdt.py`, shared vectors, `tests/api/test_editing.py` (delete relay, delete-before-insert, duplicate delete), `tests/api/test_persistence.py` (deleted text does not reappear; legacy snapshots load) and E2E. Open follow-ups: #32 (tombstones keep deleted text), #10 (no tombstone GC). |
+| **Phase 7** | Asynchronous & Debounced Disk Persistence | **COMPLETED** | **VERIFIED** | PR #61 (merged into `staging`), in `server_py/hub.py`. Edits mark a room dirty and one save runs `save_delay` (0.5 s) later; immediate save when the last user leaves, on explicit save and on shutdown (`flush_all`). Covered by `tests/unit/test_hub.py` (burst saved once, leave saves immediately, `flush_all` on shutdown) and `tests/api/test_persistence.py`. Measured: 3,000 deletes in 0.4 s with one disk write (previously ~10 min with the server unresponsive). |
+| **Phase 8** | Batch Operations & Paste Optimization | **NOT STARTED** | **PLANNED** | Remaining half of issue #4 (one message per character). |
+| **Phase 9** | Unicode Support | **NOT STARTED** | **PLANNED** | Issue #6 (engines disagree on UTF-16 code units vs code points). |
+| **Phase 10**| Concurrency, Limits & Security Hardening | **NOT STARTED** | **PLANNED** | Tracking issue #42 (#2, #3, #17, #33–#37) and epic #43 (rooms, accounts, roles). |
 
 > [!IMPORTANT]
-> **Audit Reconciliation Note**: Git commit `e53d460` was titled `(feat): Phase 7 of collabpad sucess`. Audit confirms that this commit only introduced Phase 7 research/plan documents and added method declarations to `DocumentHub.hpp`. The actual debounced persistence logic in `DocumentHub.cpp`, `WebSocketServer.cpp`, and benchmark tests has **NOT** been implemented yet. Phase 7 is officially **READY FOR EXECUTION**, not completed.
+> **Audit Reconciliation Note (historical)**: Git commit `e53d460` (titled `(feat): Phase 7 of collabpad sucess`) only added the Phase 7 plan documents and C++ header declarations; the C++ implementation was never written. Phase 7 was instead implemented in Python by PR #61 after the C++ server was replaced.
 
 ---
 
-## 2. Phase 7 Task Breakdown & Implementation Status
+## 2. Phase 7 Outcome (Completed)
 
-Phase Plan: [.planning/phases/07-asynchronous-debounced-persistence/PLAN.md](file:///.planning/phases/07-asynchronous-debounced-persistence/PLAN.md)
+Phase Plan (historical, written for the C++ server): [.planning/phases/07-asynchronous-debounced-persistence/PLAN.md](.planning/phases/07-asynchronous-debounced-persistence/PLAN.md)
 
-### Wave 1: Core Debounce & Timing Logic in `DocumentHub`
-- [x] **Task 1.1**: Timing Metadata & Configuration in `DocumentRoom` (`server/DocumentHub.hpp`)  
-  *Status*: **VERIFIED (Declarations Added)** — `firstDirtyTimeMs`, `lastEditTimeMs`, `flushDirty`, and `isRoomDirty` declared.
-- [ ] **Task 1.2**: Decouple Per-Operation Persistence in `applyOpJson` (`server/DocumentHub.cpp`)  
-  *Status*: **PLANNED / NEXT AUTHORIZED TASK** — Remove per-keystroke `repository_->save()` calls, mark room dirty, record monotonic edit timestamps.
-- [ ] **Task 1.3**: Implement Debounced Flush Evaluation `flushDirty` (`server/DocumentHub.cpp`)  
-  *Status*: **PLANNED** — Implement 1.0s idle delay and 3.0s maximum flush interval flusher.
+Implemented by PR #61 in `server_py/hub.py`:
+- [x] Per-operation saves removed: `_apply_op` marks the room dirty via `_persist` instead of rewriting the snapshot on every keystroke.
+- [x] Debounced flush: an asyncio `loop.call_later(save_delay, ...)` timer (default 0.5 s) saves all edits that arrived since the first unsaved one in a single write.
+- [x] Immediate save when the last session leaves a dirty room (`leave`).
+- [x] Shutdown flush: `server_py/main.py` calls `hub.flush_all()` when the server exits.
+- [x] Failed save keeps the room dirty, logs a warning and is retried on the next edit, leave, explicit save or shutdown.
+- [x] Tests: `tests/unit/test_hub.py`, `tests/api/test_persistence.py`, run in CI.
 
-### Wave 2: Event Loop Integration, Room Vacancy & Shutdown
-- [ ] **Task 2.1**: Periodic Tick Hook in `WebSocketServer.cpp`  
-  *Status*: **PLANNED** — Hook `hub_->flushDirty(nowMs)` into `select()` event loop.
-- [ ] **Task 2.2**: Immediate Room-Vacancy Flush in `DocumentHub.cpp`  
-  *Status*: **PLANNED** — Trigger immediate save when the last active session leaves a dirty room.
-- [ ] **Task 2.3**: Windows Console & Signal Shutdown Hardening in `server/main.cpp`  
-  *Status*: **PLANNED** — Register `SetConsoleCtrlHandler` and call `hub_->flushAll()` on exit.
-
-### Wave 3: Automated Verification, Benchmarking & Regression
-- [ ] **Task 3.1**: Automated Debounce & Persistence Test Suite (`tests/test_debounced_persistence.py`)  
-  *Status*: **PLANNED** — Test idle debounce (1s), max flush interval (3s), vacancy flush, and retry on save failure.
-- [ ] **Task 3.2**: High-Throughput Stress Benchmark (`tests/test_persistence_throughput.py`)  
-  *Status*: **PLANNED** — Prove >200 ops/sec sustained throughput with burst writes $\le 3$ disk writes.
-- [ ] **Task 3.3**: Full Regression Suite Verification  
-  *Status*: **PLANNED** — Verify 0 regressions across `test_deletion.py`, `test_phase5.py`, and C++ demos.
+Differences from the historical plan: no separate idle/max-interval thresholds (one fixed 0.5 s timer started by the first unsaved edit), no `select()` tick or Win32 console handler (asyncio timer and `finally: flush_all()` instead), and no throughput benchmark script in the repo (the 3,000-delete measurement was taken manually for PR #61). Issue #4 stays open for the per-character-message half.
 
 ---
 
 ## 3. Single Authorized Next Task
 
-### **Task: Phase 7 Wave 1 Task 1.2 — Decouple Per-Operation Persistence in `applyOpJson`**
-- **Objective**: In `server/DocumentHub.cpp`, modify `applyOpJson` so that applied insertion and deletion operations do NOT perform synchronous `repository_->save(...)` calls. Instead, set `room.isDirty = true` and update `room.firstDirtyTimeMs` and `room.lastEditTimeMs`.
-- **Target File**: `server/DocumentHub.cpp` (and verify header compatibility in `server/DocumentHub.hpp`).
-- **Prerequisites**: Task 1.1 declarations confirmed present.
-- **Required Tests & Completion Criteria**:
-  1. Build succeeds: `cmake --build build` (0 compiler errors).
-  2. In-memory replica continues to apply operations correctly.
-  3. No synchronous disk writes are executed on the WebSocket relay thread during `applyOpJson`.
-  4. Working tree remains clean; no modifications to unrelated files.
+**None.** No phase is currently authorised. Candidates awaiting a decision:
+- **Phase 8 — Batch Operations & Paste Optimization** (issue #4, per-character messages).
+- **Security hardening** (tracking issue #42: #2, #3, #17, #33–#37), followed by the rooms/accounts epic #43.
+
+A phase plan must be written and approved before any implementation starts.
 
 ---
 
 ## 4. Known Blockers & Open Questions
 
-1. **Monotonic Clock Implementation**: Ensure the millisecond timing helper used for `nowMs` is monotonic and doesn't wrap around (recommendation: `std::chrono::steady_clock` or Win32 `GetTickCount64()`).
-2. **Server Shutdown Handler Portability**: Windows console close events require `SetConsoleCtrlHandler`. Ensure it is enclosed within `#ifdef _WIN32` so native code remains portable.
+1. **Tombstone growth & privacy**: deleted characters are kept forever and sent to every client (#32, #10).
+2. **Security**: no authentication, Origin check, TLS or rate limits yet (#42 and sub-issues).
 
 ---
 
 ## 5. Short Project Change Log
 
-- **Commit `c133fc4`**: Implemented CollabPad Phase 6 deletion support (tombstones, `DeletionOp`, `pendingDeletions`, snapshot serialization).
-- **Commit `92451c9`**: Fixed deletion bug in Phase 6 (verified 7/7 automated tests passing in `tests/test_deletion.py`).
-- **Commit `e53d460`**: Added Phase 7 research and plan documents; declared `flushDirty` and timing fields in `server/DocumentHub.hpp`.
-- **Current Milestone Session**: Repository audit and project control system initialization (`PRD.md`, `DESIGN.md`, `MEMORY.md`, `RULES.md`, `TRACKER.md`). All tests confirmed green.
+- **Commit `c133fc4`**: Implemented Phase 6 deletion support in the (now removed) C++ engine.
+- **Commit `92451c9`**: Fixed a deletion bug in Phase 6.
+- **Commit `e53d460`**: Added Phase 7 research and plan documents (C++ era).
+- **Commit `1d69e7e` / `0cfea9b`**: Ported the WebSocket server from C++ to Python and removed the C++ server (2026-11-30).
+- **Commit `4779904`**: Server-assigned, collision-free CRDT site ids (`server_py/site_ids.py`).
+- **PRs #31, #45**: Three-layer testing (pytest unit + API, Vitest, Playwright E2E) in GitHub Actions CI.
+- **PR #46**: Removed all C++ and WebAssembly; Python and JavaScript only (2026-12-03).
+- **PR #47**: New logo.
+- **PR #48**: Joining an unknown room returns an error instead of creating it (issue #44).
+- **PR #61**: Batched (debounced) document saves — Phase 7.

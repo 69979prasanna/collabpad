@@ -1,5 +1,7 @@
 # Phase 6 — Task 1.2: C++ Deletion Operations
 
+> Historical: written when the engine was C++. The C++ code was removed in #46 — the same logic now lives in `server_py/crdt.py` and `client/src/engine/engineBridge.js`.
+
 ## Objective
 Implement deletion operations and replica handling in the existing C++ RGA engine.
 

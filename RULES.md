@@ -11,17 +11,17 @@
 1. **Inspect before editing**: Always read relevant existing source code, configuration, tests, and documentation before modifying any file. Never assume an implementation is missing without verification.
 2. **Make the smallest sufficient change**: Implement the minimal code required to satisfy the approved task.
 3. **Never rewrite or reformat unrelated files**: Do not refactor untouched functions, reformat whitespace, rename identifiers, or introduce cosmetic changes in unrelated files.
-4. **Preserve existing behavior and public interfaces**: Retain backward compatibility across C++ core structures, JSON snapshot schemas, and WebSocket message contracts unless a breaking change is explicitly approved.
+4. **Preserve existing behavior and public interfaces**: Retain backward compatibility across the CRDT engines (`server_py/crdt.py`, `client/src/engine/engineBridge.js`), JSON snapshot schemas, and WebSocket message contracts unless a breaking change is explicitly approved.
 5. **Never overwrite user changes or discard uncommitted work**: Do not run `git reset --hard`, `git clean -fd`, `git checkout`, or stash operations that could discard uncommitted changes.
 6. **Never expose, print, commit, or document secrets**: Never include API keys, passwords, bearer tokens, or full sensitive environment strings in commits, artifacts, or chat responses.
 7. **Never weaken security or validations to force tests to pass**: Do not bypass input validation, framing checks, or error handling merely to get a passing test.
 8. **Never invent test or build results**: Evidence must be empirical. Never claim a build succeeded or a test passed unless the command was actually executed and the exit code was 0.
 9. **Add or update tests for changed behavior**: Every functional code change must be accompanied or validated by a focused test.
-10. **Run relevant tests and regression checks before claiming completion**: Execute existing test suites (`test_deletion.py`, `test_phase5.py`, C++ demos) to prove zero regressions before marking a task complete.
+10. **Run relevant tests and regression checks before claiming completion**: Execute existing test suites (`python -m pytest`, and `npm test` / `npm run test:e2e` in `client/` when the client is touched) to prove zero regressions before marking a task complete.
 11. **Report commands that could not be run**: If a command fails or cannot be executed in the current environment, state the exact command, error output, and reason clearly.
 12. **Stop and request approval on architectural deviations**: Immediately stop and explain the issue if a task requires an architectural deviation, an external dependency, a protocol schema change, or edits outside the defined scope.
 13. **Do not automatically commit, push, merge, or deploy**: Changes must remain in the working tree for review unless explicit permission to commit is granted.
-14. **Do not suppress warnings or tests to obtain green status**: Do not comment out assertions, delete tests, or silence compiler errors.
+14. **Do not suppress warnings or tests to obtain green status**: Do not comment out assertions, delete tests, or silence errors.
 15. **Update project documentation based on actual outcomes**: Only mark tasks complete in `TRACKER.md` or `.planning/STATE.md` when verified by empirical test execution.
 
 ---

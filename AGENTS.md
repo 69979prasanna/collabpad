@@ -18,9 +18,10 @@ Before undertaking any implementation or modification, agents MUST read document
 - Ensure the task is explicitly authorized in `TRACKER.md`.
 
 ## Architecture and compatibility
-- Preserve the existing C++ RGA/CRDT engine and operation ordering.
+- The project is Python (server) and JavaScript (client) only: no C++ or WebAssembly.
+- Preserve the RGA/CRDT engine's operation ordering (`server_py/crdt.py` and `client/src/engine/engineBridge.js` must stay in step; the shared vectors in `tests/vectors` check this).
 - Preserve pending-buffer behavior and deterministic replica convergence.
-- Keep the C++ engine, JavaScript engine, WebAssembly bindings, WebSocket protocol, and React client compatible.
+- Keep the Python engine, JavaScript engine, WebSocket protocol, and React client compatible.
 - Preserve existing function signatures and insertion behavior unless a change is explicitly approved.
 - Avoid duplicating existing implementations such as `isDeleted` or `markDeleted`.
 - Preserve compatibility with snapshots created before deletion support.

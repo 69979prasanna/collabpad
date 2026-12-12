@@ -1,6 +1,7 @@
 // client/src/engine/engineBridge.js
-// Dual-mode CRDT Engine: Seamlessly loads C++ WebAssembly module if compiled,
-// or provides native JavaScript RGA engine conforming to the exact C++ algorithm.
+// RGA CRDT engine for the browser, in plain JavaScript. It follows the same
+// ordering rules as the server engine (server_py/crdt.py); the shared vectors in
+// tests/vectors/rga_vectors.json keep the two in step.
 
 export class CharId {
   constructor(siteId = 0, clock = 0) {
@@ -104,6 +105,7 @@ export class Sequence {
       for (let i = 0; i < this.elements.length; ++i) {
         if (this.elements[i].id.equals(afterId)) {
           parentIdx = i + 1;
+          found = true;
           break;
         }
       }
@@ -178,43 +180,14 @@ export class EngineBridge {
     this.sequence = new Sequence();
     this.pendingOps = [];
     this.pendingDeletions = [];
-    this.wasmInstance = null;
-    this.isWasmActive = false;
-
-    this.initWasm();
-  }
-
-  async initWasm() {
-    if (typeof window !== 'undefined' && window.CollabPadWasm) {
-      try {
-        const mod = await window.CollabPadWasm();
-        this.wasmModule = mod;
-        this.wasmInstance = new mod.Replica(this.siteId);
-        this.isWasmActive = true;
-        console.log('[EngineBridge] Initialized native C++ WebAssembly Replica for site', this.siteId);
-      } catch (err) {
-        console.warn('[EngineBridge] Could not instantiate WASM module, fallback active:', err);
-      }
-    }
   }
 
   /**
    * Switch to a server-assigned siteId. Called right after join, before this
-   * replica creates any further local ids. The WASM Replica's siteId is fixed
-   * at construction, so it is rebuilt for the new id.
+   * replica creates any further local ids.
    */
   setSiteId(siteId) {
-    if (siteId === this.siteId) return;
     this.siteId = siteId;
-    if (this.wasmModule) {
-      try {
-        this.wasmInstance = new this.wasmModule.Replica(siteId);
-      } catch (err) {
-        console.warn('[EngineBridge] Could not rebuild WASM Replica, fallback active:', err);
-        this.wasmInstance = null;
-        this.isWasmActive = false;
-      }
-    }
   }
 
   tick() {
@@ -229,19 +202,6 @@ export class EngineBridge {
     const timestamp = this.tick();
     const id = new CharId(this.siteId, timestamp);
     const validAfterId = afterId || CharId.root();
-
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        const op = this.wasmInstance.localInsertAfter(validAfterId, value);
-        return {
-          id: { siteId: op.id.siteId, clock: op.id.clock },
-          afterId: { siteId: op.afterId.siteId, clock: op.afterId.clock },
-          value: op.value,
-        };
-      } catch (e) {
-        console.error('[EngineBridge] WASM insert error:', e);
-      }
-    }
 
     this.sequence.insertAfter(id, validAfterId, value);
     return {
@@ -258,20 +218,6 @@ export class EngineBridge {
   localDelete(targetId) {
     if (!targetId || targetId.isRoot()) return null;
     const timestamp = this.tick();
-
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        const op = this.wasmInstance.localDelete(targetId);
-        return {
-          type: 'delete',
-          siteId: op.siteId,
-          clock: op.clock,
-          targetId: { siteId: op.targetId.siteId, clock: op.targetId.clock },
-        };
-      } catch (e) {
-        console.error('[EngineBridge] WASM localDelete error:', e);
-      }
-    }
 
     this.sequence.markDeleted(targetId);
     return {
@@ -295,14 +241,6 @@ export class EngineBridge {
 
     if (typeof delOp.clock === 'number') {
       this.updateClock(delOp.clock);
-    }
-
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.applyDelete(delOp);
-      } catch (e) {
-        console.error('[EngineBridge] WASM applyDelete error:', e);
-      }
     }
 
     if (this.sequence.contains(targetId)) {
@@ -333,14 +271,6 @@ export class EngineBridge {
     };
 
     this.updateClock(op.id.clock);
-
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.applyOperation(op);
-      } catch (e) {
-        console.error('[EngineBridge] WASM applyOperation error:', e);
-      }
-    }
 
     if (this.sequence.contains(op.id)) return false;
 
@@ -388,49 +318,22 @@ export class EngineBridge {
   }
 
   getText() {
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.getText();
-      } catch (e) {
-        // fallback
-      }
-    }
     return this.sequence.getText();
   }
 
   getIdAt(index) {
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.getIdAt(index);
-      } catch (e) {}
-    }
     return this.sequence.getIdAt(index);
   }
 
   findIndex(id) {
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.findIndex(id);
-      } catch (e) {}
-    }
     return this.sequence.findIndex(id);
   }
 
   size() {
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.size();
-      } catch (e) {}
-    }
     return this.sequence.size();
   }
 
   visibleSize() {
-    if (this.isWasmActive && this.wasmInstance) {
-      try {
-        return this.wasmInstance.visibleSize();
-      } catch (e) {}
-    }
     return this.sequence.visibleSize();
   }
 

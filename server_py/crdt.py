@@ -1,13 +1,13 @@
 """
 server_py/crdt.py
 -----------------
-Python port of the header-only C++ RGA engine (core/include/collabpad/*.hpp):
-CharId, LamportClock, InsertionOp, DeletionOp, Character, Sequence, Replica.
+RGA CRDT engine for the server: CharId, LamportClock, InsertionOp, DeletionOp,
+Character, Sequence, Replica.
 
-Ordering and pending-buffer semantics mirror the C++ implementation exactly so
-the Python server's replica converges with the C++/JS/WASM replicas. The only
-difference is internal: an id -> node dict makes lookups O(1) instead of the
-C++ linear scans, which keeps large documents fast in Python.
+Ordering and pending-buffer rules match the browser engine
+(client/src/engine/engineBridge.js) exactly, so every replica converges; the
+shared vectors in tests/vectors/rga_vectors.json check both. An id -> node dict
+keeps lookups O(1), so large documents stay fast.
 """
 from __future__ import annotations
 
@@ -177,7 +177,7 @@ class Sequence:
         self._elements = [Character(c.id, c.after_id, c.value, c.is_deleted) for c in chars]
         self._by_id = {}
         for ch in self._elements:
-            # Keep the first node for a duplicated id, matching C++ linear-scan lookups.
+            # Keep the first node for a duplicated id, as a linear scan would.
             self._by_id.setdefault(ch.id, ch)
 
 
@@ -253,7 +253,7 @@ class Replica:
         while progress:
             progress = False
             remaining = self.pending_operations
-            # Apply every unblocked op in order (the C++ loop erases while iterating).
+            # Apply every unblocked op in order (same order as erasing while iterating).
             self.pending_operations = []
             for op in remaining:
                 if op.after_id.is_root() or self.sequence.contains(op.after_id):

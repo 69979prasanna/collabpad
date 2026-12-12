@@ -1,14 +1,19 @@
 """
 server_py/main.py
 -----------------
-CollabPad real-time server in Python (replaced the former C++ server).
+CollabPad real-time WebSocket server.
 
 Usage:
     python server_py/main.py [port] [dataDir]
 
-Defaults: port 8080, dataDir data/documents. Same JSON wire protocol as the
-former C++ server (join / joined / op / cursor / presence / sync_req / load / sync /
-save / saved). `joined` also carries the server-assigned `siteId`.
+Defaults: port 8080, dataDir data/documents. JSON wire protocol:
+join / joined / op / cursor / presence / sync_req / load / sync / save / saved / error.
+`joined` also carries the server-assigned `siteId`. `join` only enters a room
+that exists; `join` with `"create": true` creates it if needed. A create may
+carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units) and
+`"title"`; it must then name a new room. A rejected join gets
+`{"type": "error", "code": "invalid_room_id" | "room_not_found" | "room_exists"
+| "invalid_upload" | "upload_too_large", ...}`.
 """
 from __future__ import annotations
 
@@ -26,8 +31,11 @@ from repository import FileRepository
 from site_ids import SiteIdAllocator
 from snapshot import dumps, snapshot_to_dict
 
-MAX_FRAME_BYTES = 1024 * 1024  # same 1 MiB limit as the C++ server
+MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB per WebSocket frame
 _DOC_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_UPLOAD_CHARS = 50_000  # every char is a stored node (~115 bytes on disk, see #4)
+MAX_TITLE_CHARS = 120
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _session_ids = itertools.count(1)
 
 
@@ -78,8 +86,8 @@ class CollabServer:
             else:
                 self.hub.broadcast(session.doc_id, session.id, raw, msg)
         elif mtype in ("sync_req", "load"):
-            if session.doc_id:
-                snap = self.hub.get_snapshot(session.doc_id)
+            snap = self.hub.get_snapshot(session.doc_id) if session.doc_id else None
+            if snap is not None:
                 await session.ws.send(dumps({
                     "type": "sync",
                     "docId": session.doc_id,
@@ -98,11 +106,19 @@ class CollabServer:
 
     async def handle_join(self, session: Session, msg: dict) -> None:
         doc_id = msg.get("docId")
-        if not isinstance(doc_id, str) or not doc_id:
-            log(f"[Session {session.id}] join: missing or empty docId.")
+        if not isinstance(doc_id, str) or not _DOC_ID.match(doc_id):
+            log(f"[Session {session.id}] join: missing or invalid docId.")
+            await self.send_error(session, "invalid_room_id",
+                                  "Room ids are 1-64 letters, digits, '-' or '_'.", doc_id)
             return
-        if not _DOC_ID.match(doc_id):
-            log(f"[Session {session.id}] join: invalid docId.")
+        create = msg.get("create") is True
+        if create and "text" in msg:
+            if not await self.create_from_upload(session, doc_id, msg):
+                return
+        # Only an explicit create may make a new room; a typo must not (#44).
+        elif self.hub.open_room(doc_id, create=create) is None:
+            log(f'[Session {session.id}] join: room "{doc_id}" not found.')
+            await self.send_error(session, "room_not_found", "Room not found.", doc_id)
             return
 
         try:
@@ -121,7 +137,7 @@ class CollabServer:
             self.hub.leave(session.doc_id, session.id)
         session.doc_id = doc_id
 
-        snap = self.hub.join(doc_id, session)
+        snap = self.hub.join(doc_id, session)  # the room is open, so never None
         await session.ws.send(dumps({
             "type": "joined",
             "docId": doc_id,
@@ -133,17 +149,53 @@ class CollabServer:
         }))
         log(f'[Session {session.id}] Joined doc "{doc_id}" (Site #{site_id}, name: "{session.name}")')
 
+    async def create_from_upload(self, session: Session, doc_id: str, msg: dict) -> bool:
+        """Create a room from uploaded text. Returns False (after replying with
+        an error) if the upload is rejected."""
+        text, title = msg.get("text"), msg.get("title", "")
+        if not isinstance(text, str) or "\0" in text or not isinstance(title, str):
+            await self.send_error(session, "invalid_upload", "The file could not be read as text.", doc_id)
+            return False
+        if len(text.encode("utf-16-le", "surrogatepass")) // 2 > MAX_UPLOAD_CHARS:
+            await self.send_error(session, "upload_too_large",
+                                  f"Files can have at most {MAX_UPLOAD_CHARS:,} characters.", doc_id)
+            return False
+        if self.hub.room_exists(doc_id):
+            await self.send_error(session, "room_exists", "A room with this id already exists.", doc_id)
+            return False
+        title = _CONTROL_CHARS.sub("", title).strip()[:MAX_TITLE_CHARS]
+        self.hub.create_room_with_text(doc_id, title, text)
+        log(f'[Session {session.id}] Created doc "{doc_id}" from an upload.')
+        return True
 
-async def run(port: int, data_dir: str) -> None:
-    hub = DocumentHub(FileRepository(data_dir))
-    server = CollabServer(hub, SiteIdAllocator(data_dir))
+    @staticmethod
+    async def send_error(session: Session, code: str, message: str, doc_id=None) -> None:
+        reply = {"type": "error", "code": code, "message": message}
+        if isinstance(doc_id, str):
+            reply["docId"] = doc_id[:64]
+        await session.ws.send(dumps(reply))
+
+
+def create_app(data_dir: str, repository=None) -> CollabServer:
+    """Wire up the server. Tests pass a fake repository or a temp data_dir."""
+    hub = DocumentHub(repository if repository is not None else FileRepository(data_dir))
+    return CollabServer(hub, SiteIdAllocator(data_dir))
+
+
+async def start(app: CollabServer, host: str = "127.0.0.1", port: int = 0):
+    """Start listening and return the websockets Server (port 0 = any free port)."""
+    return await serve(app.handler, host, port, max_size=MAX_FRAME_BYTES)
+
+
+async def run(port: int, data_dir: str, host: str = "0.0.0.0") -> None:
+    app = create_app(data_dir)
     try:
-        async with serve(server.handler, "0.0.0.0", port, max_size=MAX_FRAME_BYTES) as ws_server:
+        async with await start(app, host, port) as ws_server:
             log(f"[Server] Listening on port {port} ...")
             log("[Server] Press Ctrl+C to stop.")
             await ws_server.serve_forever()
     finally:
-        hub.flush_all()
+        app.hub.flush_all()
         log("[Main] Server exited cleanly.")
 
 

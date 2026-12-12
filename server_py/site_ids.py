@@ -22,7 +22,7 @@ import os
 from typing import Dict
 
 FIRST_SITE_ID = 1000
-MAX_SITE_ID = 0xFFFFFFFF  # siteId is uint32 in the snapshot format / WASM core
+MAX_SITE_ID = 0xFFFFFFFF  # siteId is a uint32 in the snapshot format
 STATE_FILE = "site-ids.state"  # not *.json, so it is never listed as a document
 
 
