@@ -6,12 +6,34 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="CollabPad: A high-performance real-time collaborative workspace powered by an RGA CRDT engine and WebSockets" />
-    <title>CollabPad — Collaborative Workspace</title>
-    <!-- Google Fonts: Inter, JetBrains Mono & Playfair Display (editorial display serif) -->
+    <meta name="description" content="CollabPad: write and edit documents together in real time." />
+    <meta name="color-scheme" content="light dark" />
+    <title>CollabPad</title>
+    <!-- Apply the saved theme before first paint so the page never flashes the
+         wrong colours. Same rules as src/lib/theme.js. -->
+    <script>
+      (function () {
+        var pref = 'system';
+        try {
+          var saved = localStorage.getItem('collabpad_theme');
+          if (saved === 'light' || saved === 'dark' || saved === 'system') pref = saved;
+        } catch (e) {}
+        var theme = pref;
+        if (pref === 'system') {
+          try {
+            theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          } catch (e) {
+            theme = 'dark';
+          }
+        }
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
+    <!-- Inter for the interface, Newsreader for document titles, JetBrains Mono for the editor -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>

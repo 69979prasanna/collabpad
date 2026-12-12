@@ -1,13 +1,14 @@
 // client/src/App.jsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Toolbar } from './components/Toolbar';
+import { X } from 'lucide-react';
+import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { CollaboratorsPanel } from './components/CollaboratorsPanel';
-import { Editor } from './components/Editor';
-import { ShareModal } from './components/ShareModal';
-import { EngineStatusBanner } from './components/EngineStatusBanner';
-import { Background3D } from './components/Background3D';
+import { DocumentPane } from './components/DocumentPane';
+import { ShareModal, inviteUrlFor } from './components/ShareModal';
 import { useCollabSocket } from './hooks/useCollabSocket';
+import { useTheme } from './lib/theme';
+import { usePersistentPrefs } from './lib/prefs';
 import { EngineBridge, CharId } from './engine/engineBridge';
 import { importFile, ImportError } from './lib/fileImport';
 
@@ -89,14 +90,27 @@ function newRoomId() {
   return `doc-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
-function getInitialTheme() {
+// Below these widths a sidebar becomes an overlay drawer instead of a column.
+const LEFT_DRAWER_BELOW = 900;
+const RIGHT_DRAWER_BELOW = 1100;
+
+function useViewportWidth() {
+  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return width;
+}
+
+async function copyText(value) {
   try {
-    const saved = localStorage.getItem('collabpad_theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch (e) {
-    console.warn('[Storage] Could not read theme from localStorage:', e);
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    return false;
   }
-  return 'dark'; // Dark is default
 }
 
 export default function App() {
@@ -105,7 +119,7 @@ export default function App() {
   const siteIdRef = useRef(siteId);
   siteIdRef.current = siteId;
   const [activeDocId, setActiveDocId] = useState(getInitialRoom);
-  const [theme, setTheme] = useState(getInitialTheme);
+  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [persistenceError, setPersistenceError] = useState(null);
   const [roomError, setRoomError] = useState(() => {
     const requested = getRoomFromUrl();
@@ -127,57 +141,51 @@ export default function App() {
   const [text, setText] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
 
-  // Responsive drawer states:
-  // Desktop (>=900px): left sidebar open by default
-  // Desktop (>=1200px): right sidebar open by default
-  // Mobile / Tablet: closed by default so editor is dominant
-  const [isLeftSidebarOpen, setIsLeftSidebarOpen] = useState(() => {
-    return typeof window !== 'undefined' ? window.innerWidth >= 900 : true;
-  });
-  const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(() => {
-    return typeof window !== 'undefined' ? window.innerWidth >= 1200 : false;
-  });
-
-  // Track window size for mobile backdrop handling
-  const [isMobileOrTablet, setIsMobileOrTablet] = useState(() => {
-    return typeof window !== 'undefined' ? window.innerWidth < 900 : false;
+  // Layout. Column sidebars remember their state; drawers (small screens)
+  // always start closed so the editor comes first.
+  const width = useViewportWidth();
+  const leftIsDrawer = width < LEFT_DRAWER_BELOW;
+  const rightIsDrawer = width < RIGHT_DRAWER_BELOW;
+  const [layout, setLayout] = usePersistentPrefs('collabpad_layout', { left: true, right: true });
+  const [drawer, setDrawer] = useState(null); // 'left' | 'right' | null
+  const isLeftOpen = leftIsDrawer ? drawer === 'left' : layout.left;
+  const isRightOpen = rightIsDrawer ? drawer === 'right' : layout.right;
+  const [editorPrefs, setEditorPrefs] = usePersistentPrefs('collabpad_editor', {
+    wrap: true,
+    lineNumbers: true,
   });
 
+  const toggleLeft = useCallback(() => {
+    if (leftIsDrawer) setDrawer((d) => (d === 'left' ? null : 'left'));
+    else setLayout((l) => ({ left: !l.left }));
+  }, [leftIsDrawer, setLayout]);
+  const toggleRight = useCallback(() => {
+    if (rightIsDrawer) setDrawer((d) => (d === 'right' ? null : 'right'));
+    else setLayout((l) => ({ right: !l.right }));
+  }, [rightIsDrawer, setLayout]);
+  const closeDrawer = useCallback(() => setDrawer(null), []);
+
+  // Drop a drawer that no longer applies after a resize
   useEffect(() => {
-    const handleResize = () => {
-      const isMobile = window.innerWidth < 900;
-      setIsMobileOrTablet(isMobile);
-    };
+    if ((drawer === 'left' && !leftIsDrawer) || (drawer === 'right' && !rightIsDrawer)) setDrawer(null);
+  }, [drawer, leftIsDrawer, rightIsDrawer]);
 
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  // Keyboard shortcut Ctrl+B / Cmd+B to toggle sidebar
+  // Ctrl/Cmd+B: documents sidebar. Ctrl/Cmd+.: people panel. Escape closes a drawer.
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        setIsLeftSidebarOpen((prev) => !prev);
+        toggleLeft();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '.') {
+        e.preventDefault();
+        toggleRight();
+      } else if (e.key === 'Escape' && drawer && !e.defaultPrevented) {
+        setDrawer(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  // Apply theme to document element and persist choice
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    try {
-      localStorage.setItem('collabpad_theme', theme);
-    } catch (e) {
-      console.warn('[Storage] Could not save theme preference:', e);
-    }
-  }, [theme]);
-
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
+  }, [toggleLeft, toggleRight, drawer]);
 
   // Track a room in the documents list once the server has let us in
   const handleJoined = useCallback((docId, serverTitle) => {
@@ -185,9 +193,14 @@ export default function App() {
     roomsToCreateRef.current.delete(docId);
     uploadsRef.current.delete(docId);
     setDocuments((prev) => {
-      if (prev.some((d) => d.id === docId)) return prev;
-      const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
-      const updated = [...prev, { id: docId, title }];
+      const now = Date.now();
+      let updated;
+      if (prev.some((d) => d.id === docId)) {
+        updated = prev.map((d) => (d.id === docId ? { ...d, lastOpened: now } : d));
+      } else {
+        const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
+        updated = [...prev, { id: docId, title, lastOpened: now }];
+      }
       saveDocuments(updated);
       return updated;
     });
@@ -287,6 +300,7 @@ export default function App() {
     collaborators,
     remoteCursors,
     activityFeed,
+    queuedCount,
     userColor,
     sendOperation,
     sendCursor,
@@ -381,29 +395,60 @@ export default function App() {
     title: activeDocId,
   };
 
-  const handleUpdateTitle = useCallback(
-    (newTitle) => {
+  // Replace the stored document list; on a storage failure keep the old one.
+  const commitDocuments = useCallback((nextDocs, failMessage) => {
+    if (!saveDocuments(nextDocs)) {
+      setPersistenceError(failMessage);
+      return false;
+    }
+    setPersistenceError(null);
+    setDocuments(nextDocs);
+    return true;
+  }, []);
+
+  const handleRenameDoc = useCallback(
+    (docId, newTitle) => {
       const trimmed = (newTitle || '').trim();
-      if (!trimmed) {
-        return;
-      }
-
-      const previousDocs = documents;
-      const nextDocs = documents.map((d) =>
-        d.id === activeDocId ? { ...d, title: newTitle } : d
-      );
-
-      const ok = saveDocuments(nextDocs);
-      if (!ok) {
-        setPersistenceError('Failed to persist document rename to storage.');
-        setDocuments(previousDocs); // Rollback on failure
-        return;
-      }
-      setPersistenceError(null);
-      setDocuments(nextDocs);
+      if (!trimmed) return;
+      const exists = documents.some((d) => d.id === docId);
+      const nextDocs = exists
+        ? documents.map((d) => (d.id === docId ? { ...d, title: trimmed } : d))
+        : [...documents, { id: docId, title: trimmed }];
+      commitDocuments(nextDocs, 'Failed to persist document rename to storage.');
     },
-    [documents, activeDocId]
+    [documents, commitDocuments]
   );
+
+  const handleUpdateTitle = useCallback(
+    (newTitle) => handleRenameDoc(activeDocId, newTitle),
+    [handleRenameDoc, activeDocId]
+  );
+
+  const handleToggleStar = useCallback(
+    (docId) => {
+      const nextDocs = documents.map((d) => (d.id === docId ? { ...d, starred: !d.starred } : d));
+      commitDocuments(nextDocs, 'Failed to save favorites to storage.');
+    },
+    [documents, commitDocuments]
+  );
+
+  // Remove a document from this device's list. The room stays on the server
+  // and can be opened again from its link or ID.
+  const handleRemoveDoc = useCallback(
+    (docId) => {
+      const nextDocs = documents.filter((d) => d.id !== docId);
+      if (nextDocs.length === 0) return;
+      if (!commitDocuments(nextDocs, 'Failed to update the document list in storage.')) return;
+      if (docId === activeDocId) {
+        setActiveDocId(nextDocs[0].id);
+        setRoomInUrl(nextDocs[0].id);
+      }
+    },
+    [documents, activeDocId, commitDocuments]
+  );
+
+  const handleCopyLink = useCallback((docId) => copyText(inviteUrlFor(docId)), []);
+  const handleCopyId = useCallback((docId) => copyText(docId), []);
 
   const handleSelectDoc = useCallback((docId) => {
     setActiveDocId(docId);
@@ -463,73 +508,55 @@ export default function App() {
     setRoomInUrl(cleanId);
   }, []);
 
-  const handleCloseDrawers = useCallback(() => {
-    if (isMobileOrTablet) {
-      setIsLeftSidebarOpen(false);
-      setIsRightSidebarOpen(false);
-    }
-  }, [isMobileOrTablet]);
+  const people = [
+    { key: `self-${siteId}`, name: userName, color: userColor, self: true },
+    ...collaborators.map((c) => ({
+      key: String(c.siteId),
+      name: c.name || `User ${c.siteId}`,
+      color: c.color,
+    })),
+  ];
+
+  const banners = [
+    persistenceError && { key: 'persist', text: persistenceError, dismiss: () => setPersistenceError(null) },
+    roomError && { key: 'room', text: roomError, dismiss: () => setRoomError(null) },
+  ].filter(Boolean);
 
   return (
-    <div className="app-container">
-      {/* Decorative animated 3D backdrop */}
-      <Background3D />
-
-      {/* Top Toolbar */}
-      <Toolbar
+    <div
+      className={`app ${isLeftOpen && !leftIsDrawer ? 'has-left' : ''} ${
+        isRightOpen && !rightIsDrawer ? 'has-right' : ''
+      }`}
+    >
+      <TopBar
         docTitle={activeDoc.title}
-        setDocTitle={handleUpdateTitle}
-        docId={activeDocId}
+        onRenameDoc={handleUpdateTitle}
         connectionStatus={connectionStatus}
-        collaboratorsCount={collaborators.length + 1}
+        queuedCount={queuedCount}
+        people={people}
         onOpenShare={() => setIsShareOpen(true)}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        isLeftSidebarOpen={isLeftSidebarOpen}
-        onToggleLeftSidebar={() => setIsLeftSidebarOpen((prev) => !prev)}
-        isRightSidebarOpen={isRightSidebarOpen}
-        onToggleRightSidebar={() => setIsRightSidebarOpen((prev) => !prev)}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
+        isLeftOpen={isLeftOpen}
+        onToggleLeft={toggleLeft}
+        isRightOpen={isRightOpen}
+        onToggleRight={toggleRight}
       />
 
-      {/* Persistence Error Notification Banner */}
-      {persistenceError && (
-        <div className="persistence-error-banner" role="alert">
-          <span>{persistenceError}</span>
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={() => setPersistenceError(null)}
-            style={{ color: 'inherit', padding: '2px 8px' }}
-          >
-            Dismiss
-          </button>
+      {banners.length > 0 && (
+        <div className="banners">
+          {banners.map((b) => (
+            <div key={b.key} className="banner" role="alert">
+              <span>{b.text}</span>
+              <button type="button" className="icon-btn icon-btn-sm" onClick={b.dismiss} aria-label="Dismiss">
+                <X size={14} />
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
-      {roomError && (
-        <div className="persistence-error-banner" role="alert">
-          <span>{roomError}</span>
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={() => setRoomError(null)}
-            style={{ color: 'inherit', padding: '2px 8px' }}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Main Body with Three-Region Layout */}
       <div className="app-body">
-        {/* Backdrop for Mobile / Tablet Slide-Out Drawers */}
-        {isMobileOrTablet && (isLeftSidebarOpen || isRightSidebarOpen) && (
-          <div
-            className="drawer-backdrop visible"
-            onClick={handleCloseDrawers}
-            aria-label="Close menu overlay"
-          />
-        )}
-
-        {/* Left Sidebar: Workspaces & Shared Documents */}
         <Sidebar
           documents={documents}
           activeDocId={activeDocId}
@@ -538,40 +565,54 @@ export default function App() {
           onUploadDoc={handleUploadDoc}
           uploadingName={uploadingName}
           onJoinRoom={handleJoinRoom}
-          isOpen={isLeftSidebarOpen}
-          onClose={() => setIsLeftSidebarOpen(false)}
+          onRenameDoc={handleRenameDoc}
+          onToggleStar={handleToggleStar}
+          onRemoveDoc={handleRemoveDoc}
+          onCopyLink={handleCopyLink}
+          onCopyId={handleCopyId}
+          isOpen={isLeftOpen}
+          isDrawer={leftIsDrawer}
+          onClose={leftIsDrawer ? closeDrawer : toggleLeft}
         />
 
-        {/* Center Workspace (Dominant Region) */}
-        <main className="editor-workspace">
-          <EngineStatusBanner
-            pendingCount={engineRef.current ? engineRef.current.pendingOps.length : 0}
-            charCount={text ? text.length : 0}
-          />
+        <DocumentPane
+          docId={activeDocId}
+          docTitle={activeDoc.title}
+          onRenameDoc={handleUpdateTitle}
+          text={text}
+          onLocalTextChange={handleLocalTextChange}
+          remoteCursors={remoteCursors}
+          onCursorChange={sendCursor}
+          connectionStatus={connectionStatus}
+          queuedCount={queuedCount}
+          pendingCount={engineRef.current ? engineRef.current.pendingOps.length : 0}
+          editorPrefs={editorPrefs}
+          onEditorPrefs={setEditorPrefs}
+          onCopyId={handleCopyId}
+        />
 
-          <Editor
-            text={text}
-            onLocalTextChange={handleLocalTextChange}
-            remoteCursors={remoteCursors}
-            onCursorChange={sendCursor}
-          />
-        </main>
-
-        {/* Right Sidebar: Collaborators & Operations */}
         <CollaboratorsPanel
           collaborators={collaborators}
           currentSiteId={siteId}
           currentUserName={userName}
           currentUserColor={userColor}
           activityFeed={activityFeed}
-          isOpen={isRightSidebarOpen}
-          onClose={() => setIsRightSidebarOpen(false)}
+          isOpen={isRightOpen}
+          isDrawer={rightIsDrawer}
+          onClose={rightIsDrawer ? closeDrawer : toggleRight}
         />
+
+        {drawer && <div className="scrim" onClick={closeDrawer} aria-hidden="true" />}
       </div>
 
-      {/* Share / Invite Modal */}
       {isShareOpen && (
-        <ShareModal docId={activeDocId} onClose={() => setIsShareOpen(false)} />
+        <ShareModal
+          docId={activeDocId}
+          docTitle={activeDoc.title}
+          people={people}
+          onCopy={copyText}
+          onClose={() => setIsShareOpen(false)}
+        />
       )}
     </div>
   );

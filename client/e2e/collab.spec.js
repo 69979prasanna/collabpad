@@ -127,6 +127,47 @@ test('document is restored from the server after reload', async ({ browser }, te
   await ann.context.close();
 });
 
+test('edits typed while offline stay on screen after reconnecting', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const bob = await openUser(browser, id);
+
+  // Ann's WebSocket goes through a route we can cut: while `offline`, every
+  // new connection is closed at once, so the app keeps retrying.
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  let offline = false;
+  let live = null;
+  await page.routeWebSocket(/127\.0\.0\.1:\d+/, (ws) => {
+    if (offline) {
+      ws.close();
+      return;
+    }
+    live = { page: ws, server: ws.connectToServer() };
+  });
+  await page.goto(`/?room=${id}`);
+  const editor = page.getByLabel('Code and text collaborative editor');
+  await expect(page.getByLabel('Status: Connected')).toBeVisible();
+  await editor.click();
+  await page.keyboard.type('online.');
+  await expect(bob.editor).toHaveValue('online.');
+
+  offline = true;
+  live.server.close();
+  live.page.close();
+  await expect(page.getByLabel('Status: Disconnected')).toBeVisible();
+  await page.keyboard.type(' offline!');
+  await expect(editor).toHaveValue('online. offline!');
+
+  offline = false;
+  await expect(page.getByLabel('Status: Connected')).toBeVisible({ timeout: 20_000 });
+  // The join snapshot must not wipe Ann's own queued edits from her screen.
+  await expect(editor).toHaveValue('online. offline!');
+  await expect(bob.editor).toHaveValue('online. offline!');
+
+  await context.close();
+  await bob.context.close();
+});
+
 test('joining an unknown room shows an error and stays in the current room', async ({ browser }, testInfo) => {
   const id = await room(testInfo);
   const ann = await openUser(browser, id);
@@ -140,7 +181,7 @@ test('joining an unknown room shows an error and stays in the current room', asy
   await expect(ann.page.getByRole('alert')).toContainText('Room "no-such-room" was not found');
   await expect(ann.page).toHaveURL(new RegExp(`room=${id}$`));
   await expect(ann.editor).toHaveValue('still here');
-  await expect(ann.page.locator('.sidebar-item-tag', { hasText: '#no-such-room' })).toHaveCount(0);
+  await expect(ann.page.locator('[data-doc-id="no-such-room"]')).toHaveCount(0);
   await ann.context.close();
 });
 
@@ -168,7 +209,7 @@ test('a new document can be created and then joined by another user', async ({ b
   await ann.page.getByRole('menuitem', { name: /New document/ }).click();
   await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
   const newId = new URL(ann.page.url()).searchParams.get('room');
-  await expect(ann.page.locator('.sidebar-item-tag', { hasText: `#${newId}` })).toBeVisible();
+  await expect(ann.page.locator(`[data-doc-id="${newId}"]`).first()).toBeVisible();
   await ann.editor.click();
   await ann.page.keyboard.type('fresh');
 
@@ -203,7 +244,7 @@ test('uploading a code file creates a shared document with its text', async ({ b
   });
   await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
   await expect(ann.editor).toHaveValue('def hi():\n    return "hi"\n');
-  await expect(ann.page.locator('.sidebar-item', { hasText: 'hello.py' })).toBeVisible();
+  await expect(ann.page.locator('.doc-item', { hasText: 'hello.py' }).first()).toBeVisible();
 
   // A collaborator joining by link sees the same text and edits merge normally.
   const newId = new URL(ann.page.url()).searchParams.get('room');
@@ -228,7 +269,7 @@ test('uploading a PDF imports its text', async ({ browser }, testInfo) => {
   const ann = await openUser(browser, await room(testInfo));
   await uploadFile(ann.page, path.join(FIXTURES, 'hello.pdf'));
   await expect(ann.editor).toHaveValue(/Hello from a PDF\s+Second line/);
-  await expect(ann.page.locator('.sidebar-item', { hasText: 'hello.pdf' })).toBeVisible();
+  await expect(ann.page.locator('.doc-item', { hasText: 'hello.pdf' }).first()).toBeVisible();
   await ann.context.close();
 });
 

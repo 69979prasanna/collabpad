@@ -37,14 +37,18 @@ export function useCollabSocket({
   const [collaborators, setCollaborators] = useState([]);
   const [remoteCursors, setRemoteCursors] = useState({});
   const [activityFeed, setActivityFeed] = useState([]);
+  const [queuedCount, setQueuedCount] = useState(0); // edits waiting for a connection
 
   const wsRef = useRef(null);
+  const namesRef = useRef(new Map()); // siteId -> display name, for the activity feed
+  const knownRef = useRef(new Set()); // siteIds already announced as present
   const reconnectTimeoutRef = useRef(null);
   const presenceIntervalRef = useRef(null);
   const pruneIntervalRef = useRef(null);
   const backoffDelayRef = useRef(1000); // Initial 1000ms backoff
   const offlineQueueRef = useRef([]); // Buffer ops created while offline
   const lastCursorSendRef = useRef(0); // Throttle cursor broadcasts
+  const trailingCursorRef = useRef(null); // Last throttled cursor, sent after the window
 
   const onRemoteOpRef = useRef(onRemoteOp);
   onRemoteOpRef.current = onRemoteOp;
@@ -76,16 +80,22 @@ export function useCollabSocket({
   const userColorRef = useRef(userColor);
   userColorRef.current = userColor;
 
-  const logActivity = useCallback((message, type = 'info') => {
-    setActivityFeed(prev => [
-      {
-        id: Math.random().toString(36).substring(2, 9),
-        time: new Date().toLocaleTimeString(),
-        message,
-        type,
-      },
-      ...prev.slice(0, 40),
-    ]);
+  // Activity feed. Repeated entries with the same `group` key (one person's
+  // edits, edits buffered offline) within a minute collapse into one entry
+  // with a count, so the feed shows meaningful events, not every keystroke.
+  const logActivity = useCallback((message, type = 'info', group = null) => {
+    const now = Date.now();
+    const time = new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setActivityFeed(prev => {
+      const top = prev[0];
+      if (group && top && top.group === group && now - top.ts < 60000) {
+        return [{ ...top, ts: now, time, message, count: top.count + 1 }, ...prev.slice(1)];
+      }
+      return [
+        { id: Math.random().toString(36).substring(2, 9), ts: now, time, message, type, group, count: 1 },
+        ...prev.slice(0, 40),
+      ];
+    });
   }, []);
 
   const send = useCallback((payload) => {
@@ -111,16 +121,33 @@ export function useCollabSocket({
     } else {
       // Buffer offline operation for safe recovery upon reconnection
       offlineQueueRef.current.push(payload);
-      logActivity('Local edit buffered while disconnected', 'offline');
+      setQueuedCount(offlineQueueRef.current.length);
+      logActivity('Edits saved locally while offline', 'offline', 'offline');
       return false;
     }
   }, [docId, siteId, logActivity]);
 
-  // Broadcast local cursor position (throttled to 50ms)
+  // Broadcast local cursor position (throttled to ~45ms). A cursor dropped by
+  // the throttle is sent once the window ends, so peers see the final position.
   const sendCursor = useCallback((cursorPos, status = 'editing') => {
     const now = Date.now();
-    if (now - lastCursorSendRef.current < 45) {
-      return false; // Throttled to prevent flooding
+    const wait = 45 - (now - lastCursorSendRef.current);
+    if (wait > 0) {
+      if (trailingCursorRef.current) clearTimeout(trailingCursorRef.current);
+      trailingCursorRef.current = setTimeout(() => {
+        trailingCursorRef.current = null;
+        lastCursorSendRef.current = Date.now();
+        send({
+          type: 'cursor',
+          docId,
+          siteId,
+          name: userName,
+          color: userColor,
+          cursor: cursorPos,
+          status,
+        });
+      }, wait);
+      return false;
     }
     lastCursorSendRef.current = now;
 
@@ -196,7 +223,7 @@ export function useCollabSocket({
             if (data.type === 'joined') {
               setSessionId(data.sessionId);
               console.log(`[WebSocket] Successfully joined room "${data.docId}" (Session #${data.sessionId})`);
-              logActivity(`Connected to room "${data.docId}"`, 'connect');
+              logActivity('You joined the document', 'connect');
               if (onJoinedRef.current) onJoinedRef.current(data.docId, data.title);
 
               // Adopt the server-assigned siteId before loading state or sending
@@ -212,23 +239,32 @@ export function useCollabSocket({
                 userNameRef.current = myName;
                 userColorRef.current = myColor;
                 if (onSiteIdAssignedRef.current) onSiteIdAssignedRef.current(mySiteId);
-                logActivity(`Assigned Site #${mySiteId} by server`, 'connect');
               }
 
               // Load persistent document snapshot if present
               if (data.snapshot && onSyncRef.current) {
                 onSyncRef.current(data.snapshot);
-                logActivity(`Loaded document snapshot (${data.snapshot.characters?.length || 0} characters)`, 'sync');
               }
 
-              // Flush any operations buffered while offline
+              // Flush any operations buffered while offline. The snapshot just
+              // loaded replaced the local document and does not contain them
+              // yet, so re-apply them locally first (applyOperation skips any
+              // it already has), otherwise they would vanish from this screen
+              // until the next reload.
               if (offlineQueueRef.current.length > 0) {
+                if (data.snapshot && onRemoteOpRef.current) {
+                  for (const queued of offlineQueueRef.current) {
+                    onRemoteOpRef.current(queued.op, queued.siteId);
+                  }
+                }
                 console.log(`[WebSocket] Flushing ${offlineQueueRef.current.length} offline operations to server...`);
+                const flushed = offlineQueueRef.current.length;
                 while (offlineQueueRef.current.length > 0) {
                   const queuedOp = offlineQueueRef.current.shift();
                   ws.send(JSON.stringify(queuedOp));
                 }
-                logActivity('Synchronized offline edits with room', 'sync');
+                setQueuedCount(0);
+                logActivity(`Sent ${flushed} offline edit${flushed === 1 ? '' : 's'} to the room`, 'sync');
               }
 
               // Announce presence under the confirmed identity
@@ -248,17 +284,19 @@ export function useCollabSocket({
             } else if (data.type === 'sync') {
               if (data.docId === docId && data.snapshot && onSyncRef.current) {
                 onSyncRef.current(data.snapshot);
-                logActivity('Synchronized latest document state from room', 'sync');
+                logActivity('Caught up with the latest version', 'sync', 'sync');
               }
             } else if (data.type === 'op') {
               if (data.docId === docId && data.siteId !== siteIdRef.current) {
                 if (onRemoteOpRef.current) {
                   onRemoteOpRef.current(data.op, data.siteId);
                 }
-                logActivity(`Received edit from Site #${data.siteId}`, 'edit');
+                const who = namesRef.current.get(data.siteId) || `Site #${data.siteId}`;
+                logActivity(`${who} edited`, 'edit', `edit-${data.siteId}`);
               }
             } else if (data.type === 'cursor') {
               if (data.docId === docId && data.siteId !== siteIdRef.current) {
+                if (data.name) namesRef.current.set(data.siteId, data.name);
                 setRemoteCursors(prev => ({
                   ...prev,
                   [data.siteId]: {
@@ -293,15 +331,20 @@ export function useCollabSocket({
               if (data.docId === docId && data.siteId !== siteIdRef.current) {
                 if (data.status === 'offline' || data.event === 'leave') {
                   // Collaborator disconnected or left room
+                  knownRef.current.delete(data.siteId);
                   setCollaborators(prev => prev.filter(c => c.siteId !== data.siteId));
                   setRemoteCursors(prev => {
                     const next = { ...prev };
                     delete next[data.siteId];
                     return next;
                   });
-                  logActivity(`${data.name || `User ${data.siteId}`} left the room`, 'presence');
+                  logActivity(`${data.name || `User ${data.siteId}`} left`, 'presence');
                 } else {
-                  // Active presence update
+                  // Active presence update. The 8s heartbeat repeats this, so
+                  // only a first sighting counts as someone joining.
+                  const isNew = !knownRef.current.has(data.siteId);
+                  if (data.name) namesRef.current.set(data.siteId, data.name);
+                  knownRef.current.add(data.siteId);
                   setCollaborators(prev => {
                     const filtered = prev.filter(c => c.siteId !== data.siteId);
                     return [...filtered, {
@@ -313,7 +356,7 @@ export function useCollabSocket({
                       lastSeen: Date.now(),
                     }];
                   });
-                  logActivity(`${data.name || `User ${data.siteId}`} joined the room`, 'presence');
+                  if (isNew) logActivity(`${data.name || `User ${data.siteId}`} joined`, 'presence');
                 }
               }
             }
@@ -322,12 +365,19 @@ export function useCollabSocket({
           }
         };
 
+        // A socket from a closed effect (room switch, React StrictMode's
+        // double mount) can report its close after the new socket is up;
+        // it must not mark the live connection as offline.
+        const isStale = () => isCancelled || wsRef.current !== ws;
+
         ws.onerror = (error) => {
+          if (isStale()) return;
           console.warn('[WebSocket] Error encountered:', error);
           setConnectionStatus('offline');
         };
 
         ws.onclose = () => {
+          if (isStale()) return;
           console.log('[WebSocket] Connection closed.');
           setConnectionStatus('offline');
           setSessionId(null);
@@ -370,6 +420,12 @@ export function useCollabSocket({
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (presenceIntervalRef.current) clearInterval(presenceIntervalRef.current);
       if (pruneIntervalRef.current) clearInterval(pruneIntervalRef.current);
+      if (trailingCursorRef.current) clearTimeout(trailingCursorRef.current);
+      knownRef.current = new Set();
+      // Leaving this room: its people, carets and activity no longer apply
+      setCollaborators([]);
+      setRemoteCursors({});
+      setActivityFeed([]);
       if (wsRef.current) {
         wsRef.current.close();
       }
@@ -382,6 +438,7 @@ export function useCollabSocket({
     collaborators,
     remoteCursors,
     activityFeed,
+    queuedCount,
     userColor,
     sendOperation,
     sendCursor,
