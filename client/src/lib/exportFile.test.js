@@ -11,36 +11,36 @@ const html = (bytes) => mammoth.convertToHtml({ buffer: Buffer.from(bytes) }).th
 describe('names and formats', () => {
   it('reads extensions and base names', () => {
     expect(extensionOf('Hello.java')).toBe('java');
-    expect(extensionOf('archive.tar.gz')).toBe('gz');
     expect(extensionOf('.env')).toBe('');
     expect(extensionOf('Release notes')).toBe('');
-    expect(baseName('Hello.java')).toBe('Hello');
-    expect(baseName('a/b:c?.py')).toBe('a b c');
+    expect(baseName('Hello.java', 'java')).toBe('Hello');
+    expect(baseName('notes.md')).toBe('notes');
+    expect(baseName('Release v2.0')).toBe('Release v2.0');
+    expect(baseName('a/b:c?')).toBe('a b c');
     expect(baseName('')).toBe('document');
   });
 
-  it('offers Word and text always, and the original format for code files', () => {
-    expect(exportFormats('Notes').map((f) => f.id)).toEqual(['docx', 'txt']);
-    expect(exportFormats('report.pdf').map((f) => f.id)).toEqual(['docx', 'txt']);
-    expect(exportFormats('plain.txt').map((f) => f.id)).toEqual(['docx', 'txt']);
-    for (const name of ['Main.java', 'app.py', 'main.c', 'x.cpp', 'go.mod', 'README.md']) {
-      const original = exportFormats(name).find((f) => f.id === 'original');
-      expect(original.ext).toBe(extensionOf(name));
-    }
+  it('offers the original format only when the server gave a file type', () => {
+    expect(exportFormats('').map((f) => f.id)).toEqual(['docx', 'txt']);
+    expect(exportFormats(undefined).map((f) => f.id)).toEqual(['docx', 'txt']);
+    expect(exportFormats('Not a type!').map((f) => f.id)).toEqual(['docx', 'txt']);
+    const java = exportFormats('java');
+    expect(java.map((f) => f.id)).toEqual(['docx', 'txt', 'original']);
+    expect(java[2].label).toBe('Original format (.java)');
   });
 
   it('names downloads after the document', async () => {
     const text = 'class Hello {}';
-    expect(buildExport(text, 'original', 'Hello.java').filename).toBe('Hello.java');
-    expect(buildExport(text, 'txt', 'Hello.java').filename).toBe('Hello.txt');
-    expect(buildExport(text, 'docx', 'Hello.java').filename).toBe('Hello.docx');
+    expect(buildExport(text, 'original', 'Hello.java', 'java').filename).toBe('Hello.java');
+    expect(buildExport(text, 'original', 'Greeting', 'java').filename).toBe('Greeting.java');
+    expect(buildExport(text, 'txt', 'Hello.java', 'java').filename).toBe('Hello.txt');
+    expect(buildExport(text, 'docx', 'Hello.java', 'java').filename).toBe('Hello.docx');
     expect(buildExport(text, 'txt', 'Release notes').filename).toBe('Release notes.txt');
-    const original = buildExport(text, 'original', 'Hello.java').blob;
-    expect(await original.text()).toBe(text);
+    expect(await buildExport(text, 'original', 'Hello.java', 'java').blob.text()).toBe(text);
   });
 
   it('lays out code verbatim and Markdown as formatted text', () => {
-    expect(docxStyleFor('Main.java')).toEqual({ markdown: false, monospace: true });
+    expect(docxStyleFor('Hello.java', 'java')).toEqual({ markdown: false, monospace: true });
     expect(docxStyleFor('README.md')).toEqual({ markdown: true, monospace: false });
     expect(docxStyleFor('Notes')).toEqual({ markdown: true, monospace: false });
     expect(docxStyleFor('plain.txt')).toEqual({ markdown: false, monospace: false });

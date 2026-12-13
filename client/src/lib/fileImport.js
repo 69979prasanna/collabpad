@@ -133,5 +133,7 @@ export async function importFile(file) {
       `"${file.name}" has ${text.length.toLocaleString()} characters; the limit is ${MAX_UPLOAD_CHARS.toLocaleString()}.`
     );
   }
-  return { text, title: file.name.slice(0, 120) };
+  // fileName goes to the server, which decides from its extension whether this
+  // is a programming file that can later be downloaded in the same format
+  return { text, title: file.name.slice(0, 120), fileName: file.name.slice(0, 255) };
 }

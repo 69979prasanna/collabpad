@@ -1,6 +1,10 @@
 // client/src/lib/exportFile.js
-// Download the document as Word (.docx), plain text (.txt), or in the format
-// it came in (the extension of an uploaded file, such as .java or .py).
+// Download the document as Word (.docx), plain text (.txt), or in its
+// original programming-language format (.java, .py, .c, ...).
+//
+// Whether a document has an original format is decided by the server: when a
+// file is uploaded, the server checks its extension and, for programming files
+// only, stores it with the room as `fileType`. The client never guesses it.
 //
 // The .docx is built here without any library: a Word file is a ZIP archive of
 // a few XML parts. Code files keep every line verbatim in a monospace font;
@@ -9,58 +13,68 @@
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
-// Extensions that are exported as themselves rather than offered as "original"
-const NOT_ORIGINAL = new Set(['txt', 'text', 'docx', 'doc', 'pdf']);
+const FILE_TYPE = /^[a-z0-9+_-]{1,12}$/;
 const MARKDOWN = new Set(['md', 'markdown', 'mdown', 'mkd']);
+// Document extensions dropped from the title when naming a download
+const DOC_EXTENSIONS = new Set(['txt', 'text', 'docx', 'doc', 'pdf', ...MARKDOWN]);
 
 export function extensionOf(name) {
   const m = /\.([A-Za-z0-9+_-]{1,10})$/.exec((name || '').trim());
   return m && m.index > 0 ? m[1].toLowerCase() : '';
 }
 
-/** File name without its extension, made safe for every OS. */
-export function baseName(name) {
-  const clean = (name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim();
+/** A server-provided file type, or '' if missing or malformed. */
+function cleanType(fileType) {
+  return typeof fileType === 'string' && FILE_TYPE.test(fileType) ? fileType : '';
+}
+
+/**
+ * Download name without its extension, safe for every OS. Only the document's
+ * own file type or a document extension (.txt, .md, .docx, .pdf) is removed, so
+ * a title such as "Release v2.0" keeps its dots.
+ */
+export function baseName(title, fileType = '') {
+  const clean = (title || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim();
   const ext = extensionOf(clean);
-  const base = ext ? clean.slice(0, -(ext.length + 1)).trim() : clean;
+  const drop = ext && (ext === cleanType(fileType) || DOC_EXTENSIONS.has(ext));
+  const base = drop ? clean.slice(0, -(ext.length + 1)).trim() : clean;
   return base || 'document';
 }
 
 /**
- * The download formats for a document named `name` (its title, or the name of
- * the file it was uploaded from): Word, plain text, and, when the name has a
- * code or other text extension, that original format.
+ * The download formats: Word and plain text always, plus the original format
+ * when the server identified the upload as a programming file.
  */
-export function exportFormats(name) {
-  const ext = extensionOf(name);
+export function exportFormats(fileType) {
+  const type = cleanType(fileType);
   const formats = [
     { id: 'docx', ext: 'docx', label: 'Word document', hint: '.docx · opens in Word and Google Docs' },
     { id: 'txt', ext: 'txt', label: 'Plain text', hint: '.txt' },
   ];
-  if (ext && !NOT_ORIGINAL.has(ext)) {
-    formats.push({ id: 'original', ext, label: `Original format (.${ext})`, hint: `Keeps it a .${ext} file` });
+  if (type) {
+    formats.push({ id: 'original', ext: type, label: `Original format (.${type})`, hint: `Same as the uploaded .${type} file` });
   }
   return formats;
 }
 
-/** How the Word export should lay out a document called `name`. */
-export function docxStyleFor(name) {
-  const ext = extensionOf(name);
+/** How the Word export lays out the document. */
+export function docxStyleFor(title, fileType = '') {
+  if (cleanType(fileType)) return { markdown: false, monospace: true };
+  const ext = extensionOf(title);
   if (!ext || MARKDOWN.has(ext)) return { markdown: true, monospace: false };
-  if (ext === 'txt' || ext === 'text' || NOT_ORIGINAL.has(ext)) return { markdown: false, monospace: false };
-  return { markdown: false, monospace: true };
+  return { markdown: false, monospace: false };
 }
 
-/** { blob, filename } for downloading `text` as format id 'docx' | 'txt' | 'original'. */
-export function buildExport(text, formatId, name) {
-  const base = baseName(name);
+/** { blob, filename } for downloading `text` as 'docx' | 'txt' | 'original'. */
+export function buildExport(text, formatId, title, fileType = '') {
+  const base = baseName(title, fileType);
   if (formatId === 'docx') {
     return {
-      blob: new Blob([buildDocx(text, docxStyleFor(name))], { type: DOCX_MIME }),
+      blob: new Blob([buildDocx(text, docxStyleFor(title, fileType))], { type: DOCX_MIME }),
       filename: `${base}.docx`,
     };
   }
-  const ext = formatId === 'original' ? extensionOf(name) || 'txt' : 'txt';
+  const ext = formatId === 'original' ? cleanType(fileType) || 'txt' : 'txt';
   return { blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), filename: `${base}.${ext}` };
 }
 

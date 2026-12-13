@@ -484,10 +484,25 @@ test('an uploaded Java file downloads as Word, plain text or .java', async ({ br
   const renamed = await download(/Original format \(\.java\)/);
   expect(renamed.name).toBe('Greeting.java');
 
+  // The type comes from the server, so someone joining later gets it too
+  const bob = await openUser(browser, new URL(ann.page.url()).searchParams.get('room'));
+  await bob.page.getByRole('button', { name: 'Download' }).click();
+  await expect(bob.page.getByRole('menuitem', { name: /Original format \(\.java\)/ })).toBeVisible();
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('an uploaded Markdown file is not a programming file: no original format', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Notes\n') });
+  await expect(ann.editor).toHaveValue('# Notes\n');
+  await ann.page.getByRole('button', { name: 'Download' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
   await ann.context.close();
 });
 
-test('a document without a file type downloads as Word or plain text only', async ({ browser }, testInfo) => {
+test('a document created in the app downloads as Word or plain text only', async ({ browser }, testInfo) => {
   const ann = await openUser(browser, await room(testInfo));
   await ann.editor.click();
   await ann.page.keyboard.type('# Notes');

@@ -14,7 +14,7 @@ import { Ribbon, FONTS } from './Ribbon';
 import { FindBar } from './FindBar';
 import { renderMarkdown } from '../lib/markdown';
 import { useDictation } from '../hooks/useDictation';
-import { buildExport, exportFormats, extensionOf } from '../lib/exportFile';
+import { buildExport, exportFormats } from '../lib/exportFile';
 import {
   toggleInline,
   setHeading,
@@ -55,7 +55,7 @@ function MarkdownPreview({ text }) {
 export function DocumentPane({
   docId,
   docTitle,
-  fileName,
+  fileType,
   onRenameDoc,
   text,
   onLocalTextChange,
@@ -226,14 +226,12 @@ export function DocumentPane({
 
   // ------------------------------------------------------------- Commands
 
-  // Name used to pick the export formats: the title, or the title plus the
-  // uploaded file's extension when a rename dropped it ("Hello" from Hello.java)
-  const fileExt = extensionOf(fileName);
-  const exportName = extensionOf(docTitle) || !fileExt ? docTitle : `${docTitle}.${fileExt}`;
-  const formats = useMemo(() => exportFormats(exportName), [exportName]);
+  // "Original format" is offered only when the server identified the upload
+  // as a programming file (fileType, e.g. "java")
+  const formats = useMemo(() => exportFormats(fileType), [fileType]);
 
   const handleDownload = (formatId) => {
-    const { blob, filename } = buildExport(text, formatId, exportName);
+    const { blob, filename } = buildExport(text, formatId, docTitle, fileType);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

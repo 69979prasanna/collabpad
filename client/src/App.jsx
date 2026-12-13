@@ -140,6 +140,8 @@ export default function App() {
   const [documents, setDocuments] = useState(loadSavedDocuments);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [text, setText] = useState('');
+  // Programming-language type of an uploaded file, as decided by the server
+  const [fileType, setFileType] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
 
   // Layout. Column sidebars remember their state; drawers (small screens)
@@ -197,21 +199,15 @@ export default function App() {
   const handleJoined = useCallback((docId, serverTitle) => {
     lastJoinedRef.current = docId;
     roomsToCreateRef.current.delete(docId);
-    // Remember an uploaded file's name so it can be downloaded in the same
-    // format later, even after the document is renamed.
-    const upload = uploadsRef.current.get(docId);
-    const fileName = upload ? upload.title : null;
     uploadsRef.current.delete(docId);
     setDocuments((prev) => {
       const now = Date.now();
       let updated;
       if (prev.some((d) => d.id === docId)) {
-        updated = prev.map((d) =>
-          d.id === docId ? { ...d, lastOpened: now, ...(fileName ? { fileName } : {}) } : d
-        );
+        updated = prev.map((d) => (d.id === docId ? { ...d, lastOpened: now } : d));
       } else {
         const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
-        updated = [...prev, { id: docId, title, lastOpened: now, ...(fileName ? { fileName } : {}) }];
+        updated = [...prev, { id: docId, title, lastOpened: now }];
       }
       saveDocuments(updated);
       return updated;
@@ -247,6 +243,7 @@ export default function App() {
     const bridge = new EngineBridge(siteIdRef.current);
     engineRef.current = bridge;
     setText(bridge.getText());
+    setFileType('');
     setPendingCount(bridge.sequence ? bridge.sequence.size() : 0);
     // siteId is read via ref: a server-assigned id is applied to the live engine
     // (handleSiteIdAssigned) instead of rebuilding it and losing loaded state.
@@ -285,6 +282,7 @@ export default function App() {
       engineRef.current.loadSnapshot(snapshot);
       const newText = engineRef.current.getText();
       setText(newText);
+      setFileType(typeof snapshot.fileType === 'string' ? snapshot.fileType : '');
       setPendingCount(engineRef.current.pendingOps ? engineRef.current.pendingOps.length : 0);
       isRemoteUpdatingRef.current = false;
 
@@ -606,7 +604,7 @@ export default function App() {
         <DocumentPane
           docId={activeDocId}
           docTitle={activeDoc.title}
-          fileName={activeDoc.fileName}
+          fileType={fileType}
           onRenameDoc={handleUpdateTitle}
           text={text}
           onLocalTextChange={handleLocalTextChange}
