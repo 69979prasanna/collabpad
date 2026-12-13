@@ -62,3 +62,19 @@ def test_invalid_input_returns_none():
     assert snapshot_from_json("[]") is None
     assert snapshot_from_json('{"title":"no id"}') is None
     assert snapshot_from_json('{"docId":""}') is None
+
+
+def test_file_type_is_written_only_when_set_and_survives_a_round_trip():
+    snap = sample()
+    assert "fileType" not in snapshot_to_dict(snap)  # older output is unchanged
+    snap.file_type = "java"
+    d = snapshot_to_dict(snap)
+    assert d["fileType"] == "java"
+    assert snapshot_from_json(json.dumps(d)).file_type == "java"
+
+
+def test_a_stored_file_type_that_is_not_code_is_ignored():
+    d = snapshot_to_dict(sample())
+    for bad in ("md", "../../etc", "", 7, None):
+        d["fileType"] = bad
+        assert snapshot_from_json(json.dumps(d)).file_type == ""

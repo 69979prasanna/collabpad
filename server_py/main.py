@@ -10,8 +10,10 @@ Defaults: port 8080, dataDir data/documents. JSON wire protocol:
 join / joined / op / cursor / presence / sync_req / load / sync / save / saved / error.
 `joined` also carries the server-assigned `siteId`. `join` only enters a room
 that exists; `join` with `"create": true` creates it if needed. A create may
-carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units) and
-`"title"`; it must then name a new room. A rejected join gets
+carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units),
+`"title"` and `"fileName"`; it must then name a new room. The server checks the
+file name's extension and, for programming files only, stores it with the room;
+snapshots then carry it as `"fileType"` (e.g. "java"). A rejected join gets
 `{"type": "error", "code": "invalid_room_id" | "room_not_found" | "room_exists"
 | "invalid_upload" | "upload_too_large", ...}`.
 """
@@ -29,6 +31,7 @@ from websockets.exceptions import ConnectionClosed
 from hub import DocumentHub, Session
 from repository import FileRepository
 from site_ids import SiteIdAllocator
+from file_types import file_type_of
 from snapshot import dumps, snapshot_to_dict
 
 MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB per WebSocket frame
@@ -164,8 +167,12 @@ class CollabServer:
             await self.send_error(session, "room_exists", "A room with this id already exists.", doc_id)
             return False
         title = _CONTROL_CHARS.sub("", title).strip()[:MAX_TITLE_CHARS]
-        self.hub.create_room_with_text(doc_id, title, text)
-        log(f'[Session {session.id}] Created doc "{doc_id}" from an upload.')
+        # The server, not the client, decides whether this is a programming file
+        file_name = msg.get("fileName")
+        file_type = file_type_of(file_name if isinstance(file_name, str) else title)
+        self.hub.create_room_with_text(doc_id, title, text, file_type)
+        kind = f".{file_type} source" if file_type else "a non-code file"
+        log(f'[Session {session.id}] Created doc "{doc_id}" from an upload ({kind}).')
         return True
 
     @staticmethod

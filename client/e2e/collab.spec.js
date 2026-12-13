@@ -2,6 +2,8 @@
 // and each simulated user its own browser context (separate tab storage).
 import { test, expect } from '@playwright/test';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
+import mammoth from 'mammoth';
 import { fileURLToPath } from 'node:url';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -444,5 +446,67 @@ test('spell check and view settings are remembered after reload', async ({ brows
   await expect(ann.page.getByLabel('Status: Connected')).toBeVisible();
   await expect(ann.editor).toHaveAttribute('spellcheck', 'true');
   await expect(ann.page.getByLabel('Font, changes only your view')).toHaveValue('serif');
+  await ann.context.close();
+});
+
+test('an uploaded Java file downloads as Word, plain text or .java', async ({ browser }, testInfo) => {
+  const source = 'public class Hello {\n\tpublic static void main(String[] args) {\n\t\tSystem.out.println("hi");\n\t}\n}\n';
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, { name: 'Hello.java', mimeType: 'text/x-java', buffer: Buffer.from(source) });
+  await expect(ann.editor).toHaveValue(source);
+
+  const download = async (label) => {
+    await ann.page.getByRole('button', { name: 'Download' }).click();
+    const [file] = await Promise.all([
+      ann.page.waitForEvent('download'),
+      ann.page.getByRole('menuitem', { name: label }).click(),
+    ]);
+    return { name: file.suggestedFilename(), bytes: readFileSync(await file.path()) };
+  };
+
+  const java = await download(/Original format \(\.java\)/);
+  expect(java.name).toBe('Hello.java');
+  expect(java.bytes.toString('utf-8')).toBe(source);
+
+  const txt = await download(/Plain text/);
+  expect(txt.name).toBe('Hello.txt');
+  expect(txt.bytes.toString('utf-8')).toBe(source);
+
+  const docx = await download(/Word document/);
+  expect(docx.name).toBe('Hello.docx');
+  const { value } = await mammoth.extractRawText({ buffer: docx.bytes });
+  expect(value).toContain('System.out.println("hi");');
+
+  // Renaming away the extension keeps the original format on offer
+  const title = ann.page.getByLabel('Document title (large)');
+  await title.fill('Greeting');
+  await title.press('Enter');
+  const renamed = await download(/Original format \(\.java\)/);
+  expect(renamed.name).toBe('Greeting.java');
+
+  // The type comes from the server, so someone joining later gets it too
+  const bob = await openUser(browser, new URL(ann.page.url()).searchParams.get('room'));
+  await bob.page.getByRole('button', { name: 'Download' }).click();
+  await expect(bob.page.getByRole('menuitem', { name: /Original format \(\.java\)/ })).toBeVisible();
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('an uploaded Markdown file is not a programming file: no original format', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Notes\n') });
+  await expect(ann.editor).toHaveValue('# Notes\n');
+  await ann.page.getByRole('button', { name: 'Download' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
+  await ann.context.close();
+});
+
+test('a document created in the app downloads as Word or plain text only', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await ann.editor.click();
+  await ann.page.keyboard.type('# Notes');
+  await ann.page.getByRole('button', { name: 'Download' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
   await ann.context.close();
 });

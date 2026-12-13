@@ -52,6 +52,7 @@ class DocumentRoom:
     doc_id: str
     title: str
     replica: Replica
+    file_type: str = ""  # programming-language extension of an uploaded file
     sessions: Dict[int, Session] = field(default_factory=dict)
     collaborators: Dict[int, CollaboratorInfo] = field(default_factory=dict)
     is_dirty: bool = False
@@ -76,9 +77,18 @@ class DocumentHub:
         return doc_id in self.rooms or (self.repository is not None
                                         and self.repository.exists(doc_id))
 
-    def create_room_with_text(self, doc_id: str, title: str, text: str) -> DocumentRoom:
+    @staticmethod
+    def snapshot_of(room: DocumentRoom) -> DocumentSnapshot:
+        """The room's snapshot, including its room metadata (file type)."""
+        snap = room.replica.create_snapshot(room.doc_id, room.title)
+        snap.file_type = room.file_type
+        return snap
+
+    def create_room_with_text(self, doc_id: str, title: str, text: str,
+                              file_type: str = "") -> DocumentRoom:
         """Create a new room whose content is `text` (an uploaded file), written
-        by the server replica (site 0) as one chain and saved once."""
+        by the server replica (site 0) as one chain and saved once. `file_type`
+        is the uploaded file's programming-language extension, if any."""
         units = utf16_units(text)
         chars = []
         after = CharId.root()
@@ -86,10 +96,11 @@ class DocumentHub:
             cid = CharId(0, clock)
             chars.append(Character(cid, after, value, False))
             after = cid
-        room = DocumentRoom(doc_id=doc_id, title=title or doc_id, replica=Replica(0))
+        room = DocumentRoom(doc_id=doc_id, title=title or doc_id, replica=Replica(0),
+                            file_type=file_type)
         room.replica.load_snapshot(DocumentSnapshot(doc_id, room.title, len(units), chars))
         if self.repository is not None:
-            self.repository.save(room.replica.create_snapshot(doc_id, room.title))
+            self.repository.save(self.snapshot_of(room))
         self.rooms[doc_id] = room
         print(f'[Hub] Created document "{doc_id}" from an upload ({len(units)} characters).',
               flush=True)
@@ -113,10 +124,11 @@ class DocumentHub:
             if snap is not None:
                 room.replica.load_snapshot(snap)
                 room.title = snap.title or doc_id
+                room.file_type = snap.file_type
                 print(f'[Hub] Restored document "{doc_id}" with {len(snap.characters)} '
                       "characters from storage.", flush=True)
         elif repo is not None:
-            repo.save(room.replica.create_snapshot(doc_id, room.title))
+            repo.save(self.snapshot_of(room))
             print(f'[Hub] Created new persistent document room "{doc_id}".', flush=True)
 
         self.rooms[doc_id] = room
@@ -137,7 +149,7 @@ class DocumentHub:
             )
         print(f'[Hub] Session {session.id} joined document "{doc_id}". '
               f"Subscribers now: {len(room.sessions)}", flush=True)
-        return room.replica.create_snapshot(room.doc_id, room.title)
+        return self.snapshot_of(room)
 
     def leave(self, doc_id: str, session_id: int) -> None:
         room = self.rooms.get(doc_id)
@@ -237,7 +249,7 @@ class DocumentHub:
     # -- persistence helpers ----------------------------------------------
     def get_snapshot(self, doc_id: str) -> Optional[DocumentSnapshot]:
         room = self.open_room(doc_id)
-        return room.replica.create_snapshot(room.doc_id, room.title) if room else None
+        return self.snapshot_of(room) if room else None
 
     def save_document(self, doc_id: str) -> bool:
         room = self.rooms.get(doc_id)
@@ -246,7 +258,7 @@ class DocumentHub:
         if room.save_handle is not None:  # saving now covers the pending save
             room.save_handle.cancel()
             room.save_handle = None
-        ok = self.repository.save(room.replica.create_snapshot(doc_id, room.title))
+        ok = self.repository.save(self.snapshot_of(room))
         if ok:
             room.is_dirty = False
         return ok

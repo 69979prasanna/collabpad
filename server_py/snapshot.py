@@ -13,6 +13,7 @@ import json
 from typing import Optional
 
 from crdt import Character, CharId, DeletionOp, DocumentSnapshot, as_char_id, _as_uint
+from file_types import file_type_of
 
 
 def _id_json(cid: CharId) -> dict:
@@ -20,6 +21,13 @@ def _id_json(cid: CharId) -> dict:
 
 
 def snapshot_to_dict(snap: DocumentSnapshot) -> dict:
+    out = _snapshot_body(snap)
+    if snap.file_type:
+        out["fileType"] = snap.file_type
+    return out
+
+
+def _snapshot_body(snap: DocumentSnapshot) -> dict:
     return {
         "docId": snap.doc_id,
         "title": snap.title,
@@ -73,6 +81,8 @@ def snapshot_from_json(text: str) -> Optional[DocumentSnapshot]:
         doc_id=doc_id,
         title=title if isinstance(title, str) else "",
         clock=_as_uint(data.get("clock")),
+        # Re-checked on load: a hand-edited file can't smuggle in another value
+        file_type=file_type_of(f'x.{data.get("fileType")}') if isinstance(data.get("fileType"), str) else "",
     )
 
     for item in data.get("characters") or []:

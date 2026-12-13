@@ -72,3 +72,46 @@ async def test_title_is_cleaned_and_capped(server):
     c = await server.client()
     joined = await upload(c, "up-title", "x", title="  bad\x07name\n" + "y" * 300)
     assert joined["title"].startswith("badname") and len(joined["title"]) == 120
+
+
+async def test_server_marks_an_uploaded_programming_file_with_its_type(server):
+    c = await server.client()
+    await c.send(type="join", docId="up-java", siteId=0, create=True,
+                 text="class Hello {}\n", title="Hello.java", fileName="Hello.java")
+    joined = await c.recv(2.0)
+    assert joined["snapshot"]["fileType"] == "java"
+    assert read_doc(server, "up-java")["fileType"] == "java"
+    # Everyone who joins later is told the type too
+    b = await server.client()
+    assert (await b.join("up-java", create=False))["snapshot"]["fileType"] == "java"
+
+
+async def test_the_file_type_survives_a_server_restart(server):
+    c = await server.client()
+    await upload(c, "up-restart", "print(1)\n", title="main.py")
+    await server.restart()
+    c2 = await server.client()
+    assert (await c2.join("up-restart", create=False))["snapshot"]["fileType"] == "py"
+
+
+async def test_non_code_uploads_and_client_claims_get_no_type(server):
+    c = await server.client()
+    joined = await upload(c, "up-md", "# Notes\n", title="notes.md")
+    assert "fileType" not in joined["snapshot"]
+    # A client can't choose the type: only the file name's extension counts
+    await c.send(type="join", docId="up-claim", siteId=0, create=True,
+                 text="hi", title="notes.txt", fileName="notes.txt", fileType="java")
+    assert "fileType" not in (await c.recv(2.0))["snapshot"]
+
+
+async def test_the_file_name_decides_even_if_the_title_differs(server):
+    c = await server.client()
+    await c.send(type="join", docId="up-name", siteId=0, create=True,
+                 text="x = 1\n", title="My script", fileName="script.py")
+    assert (await c.recv(2.0))["snapshot"]["fileType"] == "py"
+
+
+async def test_rooms_created_without_an_upload_have_no_type(server):
+    c = await server.client()
+    joined = await c.join("plain-room")
+    assert "fileType" not in joined["snapshot"]

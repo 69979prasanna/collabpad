@@ -140,6 +140,8 @@ export default function App() {
   const [documents, setDocuments] = useState(loadSavedDocuments);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [text, setText] = useState('');
+  // Programming-language type of an uploaded file, as decided by the server
+  const [fileType, setFileType] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
 
   // Layout. Column sidebars remember their state; drawers (small screens)
@@ -241,6 +243,7 @@ export default function App() {
     const bridge = new EngineBridge(siteIdRef.current);
     engineRef.current = bridge;
     setText(bridge.getText());
+    setFileType('');
     setPendingCount(bridge.sequence ? bridge.sequence.size() : 0);
     // siteId is read via ref: a server-assigned id is applied to the live engine
     // (handleSiteIdAssigned) instead of rebuilding it and losing loaded state.
@@ -279,6 +282,7 @@ export default function App() {
       engineRef.current.loadSnapshot(snapshot);
       const newText = engineRef.current.getText();
       setText(newText);
+      setFileType(typeof snapshot.fileType === 'string' ? snapshot.fileType : '');
       setPendingCount(engineRef.current.pendingOps ? engineRef.current.pendingOps.length : 0);
       isRemoteUpdatingRef.current = false;
 
@@ -600,6 +604,7 @@ export default function App() {
         <DocumentPane
           docId={activeDocId}
           docTitle={activeDoc.title}
+          fileType={fileType}
           onRenameDoc={handleUpdateTitle}
           text={text}
           onLocalTextChange={handleLocalTextChange}

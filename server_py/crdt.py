@@ -188,6 +188,9 @@ class DocumentSnapshot:
     clock: int = 0
     characters: List[Character] = field(default_factory=list)
     pending_deletions: List[DeletionOp] = field(default_factory=list)
+    # Programming-language extension of the uploaded file ("" = not code).
+    # Room metadata only: never used by the CRDT itself.
+    file_type: str = ""
 
     def get_text(self) -> str:
         return "".join(ch.value for ch in self.characters if not ch.is_deleted)
