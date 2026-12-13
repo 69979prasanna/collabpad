@@ -282,7 +282,6 @@ export default function App() {
       engineRef.current.loadSnapshot(snapshot);
       const newText = engineRef.current.getText();
       setText(newText);
-      setFileType(typeof snapshot.fileType === 'string' ? snapshot.fileType : '');
       setPendingCount(engineRef.current.pendingOps ? engineRef.current.pendingOps.length : 0);
       isRemoteUpdatingRef.current = false;
 
@@ -327,6 +326,9 @@ export default function App() {
     createWith: uploadsRef.current.get(activeDocId) || null,
     onJoined: handleJoined,
     onJoinError: handleJoinError,
+    // The server decides the original format from this name's extension
+    fileName: documents.find((d) => d.id === activeDocId)?.title || '',
+    onFileType: setFileType,
   });
 
   // Undo history of this user's own edits, per document

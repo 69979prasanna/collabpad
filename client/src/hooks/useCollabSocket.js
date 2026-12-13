@@ -31,6 +31,10 @@ export function useCollabSocket({
   createWith = null,
   onJoined,
   onJoinError,
+  // The name this client shows for the document (e.g. "main.cpp"). The server
+  // checks its extension and answers with the original format via onFileType.
+  fileName = '',
+  onFileType,
 }) {
   const [connectionStatus, setConnectionStatus] = useState('connecting'); // 'connecting' | 'online' | 'offline'
   const [sessionId, setSessionId] = useState(null);
@@ -67,6 +71,8 @@ export function useCollabSocket({
   onJoinedRef.current = onJoined;
   const onJoinErrorRef = useRef(onJoinError);
   onJoinErrorRef.current = onJoinError;
+  const onFileTypeRef = useRef(onFileType);
+  onFileTypeRef.current = onFileType;
 
   // Pick deterministic color based on siteId
   const userColor = COLLAB_COLORS[(siteId || 1) % COLLAB_COLORS.length];
@@ -282,6 +288,10 @@ export function useCollabSocket({
               // socket is not in any room, so the app picks where to go instead.
               console.warn(`[WebSocket] Join refused: ${data.code}`);
               if (onJoinErrorRef.current) onJoinErrorRef.current(data);
+            } else if (data.type === 'file_type') {
+              if (data.docId === docId && onFileTypeRef.current) {
+                onFileTypeRef.current(typeof data.fileType === 'string' ? data.fileType : '');
+              }
             } else if (data.type === 'sync') {
               if (data.docId === docId && data.snapshot && onSyncRef.current) {
                 onSyncRef.current(data.snapshot);
@@ -432,6 +442,13 @@ export function useCollabSocket({
       }
     };
   }, [serverUrl, docId, send, logActivity]);
+
+  // Ask the server which original format this document has, once joined and
+  // again whenever the document is renamed.
+  useEffect(() => {
+    if (sessionId == null) return;
+    send({ type: 'file_type', docId, fileName });
+  }, [sessionId, docId, fileName, send]);
 
   return {
     connectionStatus,
