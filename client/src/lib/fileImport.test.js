@@ -50,7 +50,7 @@ describe('text helpers', () => {
 describe('importFile', () => {
   it('reads a code file as text with its name as the title', async () => {
     const out = await importFile(file('main.py', 'print("hi")\r\n'));
-    expect(out).toEqual({ text: 'print("hi")\n', title: 'main.py' });
+    expect(out).toEqual({ text: 'print("hi")\n', title: 'main.py', fileName: 'main.py' });
   });
 
   it('rejects empty, binary and too-long files', async () => {

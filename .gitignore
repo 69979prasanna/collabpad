@@ -21,3 +21,12 @@ __pycache__/
 # Test output
 client/test-results/
 client/playwright-report/
+
+# Secrets and local environment (database connection strings etc.)
+.env
+.env.*
+!.env.example
+.neon
+
+# Private planning notes (not shared)
+FUTURE.md

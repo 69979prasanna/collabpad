@@ -210,6 +210,7 @@ export function useCollabSocket({
             if (createWithRef.current) {
               join.text = createWithRef.current.text;
               join.title = createWithRef.current.title;
+              if (createWithRef.current.fileName) join.fileName = createWithRef.current.fileName;
             }
           }
           ws.send(JSON.stringify(join));

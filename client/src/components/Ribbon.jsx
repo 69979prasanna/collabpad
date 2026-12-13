@@ -32,6 +32,9 @@ import {
   Hash,
   Eye,
   Download,
+  FileText,
+  FileType2,
+  FileCode2,
 } from 'lucide-react';
 import { Menu, MenuItem, MenuSeparator } from './Menu';
 
@@ -89,6 +92,7 @@ export function Ribbon({
   onPrefs,
   dictation,
   findOpen,
+  downloadFormats = [],
   onCommand,
 }) {
   const off = editingDisabled;
@@ -238,7 +242,24 @@ export function Ribbon({
             <MenuSeparator />
             <div className="menu-note">Shows headings, lists and **bold** text as formatted. The file itself stays plain text.</div>
           </Menu>
-          <Tool icon={Download} label="Download" onClick={run('download')} />
+          <Menu
+            label="Download"
+            align="end"
+            triggerProps={{ 'data-tip': 'Download', onMouseDown: keepFocus }}
+            triggerClassName="icon-btn ribbon-btn"
+            trigger={<Download {...ICON} />}
+          >
+            {downloadFormats.map((f) => (
+              <MenuItem
+                key={f.id}
+                icon={f.id === 'docx' ? <FileType2 size={15} strokeWidth={1.75} /> : f.id === 'txt' ? <FileText size={15} strokeWidth={1.75} /> : <FileCode2 size={15} strokeWidth={1.75} />}
+                hint={f.hint}
+                onClick={() => onCommand('download', f.id)}
+              >
+                {f.label}
+              </MenuItem>
+            ))}
+          </Menu>
         </Group>
       </div>
     </div>

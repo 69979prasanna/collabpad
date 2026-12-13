@@ -14,6 +14,7 @@ import { Ribbon, FONTS } from './Ribbon';
 import { FindBar } from './FindBar';
 import { renderMarkdown } from '../lib/markdown';
 import { useDictation } from '../hooks/useDictation';
+import { buildExport, exportFormats } from '../lib/exportFile';
 import {
   toggleInline,
   setHeading,
@@ -25,10 +26,6 @@ import {
   replaceAllSplices,
 } from '../lib/textEdits';
 
-function downloadName(title) {
-  const clean = (title || 'document').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim() || 'document';
-  return /\.[A-Za-z0-9]{1,8}$/.test(clean) ? clean : `${clean}.txt`;
-}
 
 async function writeClipboard(textToCopy) {
   try {
@@ -58,6 +55,7 @@ function MarkdownPreview({ text }) {
 export function DocumentPane({
   docId,
   docTitle,
+  fileType,
   onRenameDoc,
   text,
   onLocalTextChange,
@@ -228,12 +226,16 @@ export function DocumentPane({
 
   // ------------------------------------------------------------- Commands
 
-  const handleDownload = () => {
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  // "Original format" is offered only when the server identified the upload
+  // as a programming file (fileType, e.g. "java")
+  const formats = useMemo(() => exportFormats(fileType), [fileType]);
+
+  const handleDownload = (formatId) => {
+    const { blob, filename } = buildExport(text, formatId, docTitle, fileType);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = downloadName(docTitle);
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -290,7 +292,7 @@ export function DocumentPane({
         }
         return undefined;
       case 'download':
-        return handleDownload();
+        return handleDownload(arg);
       default:
         return undefined;
     }
@@ -363,6 +365,7 @@ export function DocumentPane({
         onPrefs={onEditorPrefs}
         dictation={dictation}
         findOpen={findMode}
+        downloadFormats={formats}
         onCommand={onCommand}
       />
 
