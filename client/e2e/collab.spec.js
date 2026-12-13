@@ -510,3 +510,28 @@ test('a document created in the app downloads as Word or plain text only', async
   await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
   await ann.context.close();
 });
+
+test('the server checks the document name: main.py offers .py until renamed to prose', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await ann.editor.click();
+  await ann.page.keyboard.type('print("hi")');
+  const title = ann.page.getByLabel('Document title (large)');
+  await title.fill('main.py');
+  await title.press('Enter');
+
+  await ann.page.getByRole('button', { name: 'Download' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/, /Original format \(\.py\)/]);
+  const [file] = await Promise.all([
+    ann.page.waitForEvent('download'),
+    ann.page.getByRole('menuitem', { name: /Original format \(\.py\)/ }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe('main.py');
+  expect(readFileSync(await file.path(), 'utf-8')).toBe('print("hi")');
+
+  // Renamed to a non-code name, the server no longer offers an original format
+  await title.fill('Meeting notes');
+  await title.press('Enter');
+  await ann.page.getByRole('button', { name: 'Download' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
+  await ann.context.close();
+});

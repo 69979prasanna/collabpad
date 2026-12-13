@@ -7,13 +7,18 @@ Usage:
     python server_py/main.py [port] [dataDir]
 
 Defaults: port 8080, dataDir data/documents. JSON wire protocol:
-join / joined / op / cursor / presence / sync_req / load / sync / save / saved / error.
+join / joined / op / cursor / presence / sync_req / load / sync / save / saved /
+file_type / error.
 `joined` also carries the server-assigned `siteId`. `join` only enters a room
 that exists; `join` with `"create": true` creates it if needed. A create may
 carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units),
 `"title"` and `"fileName"`; it must then name a new room. The server checks the
 file name's extension and, for programming files only, stores it with the room;
-snapshots then carry it as `"fileType"` (e.g. "java"). A rejected join gets
+snapshots then carry it as `"fileType"` (e.g. "java"). `{"type": "file_type",
+"docId", "fileName"}` asks which original format the joined document has; the
+reply `{"type": "file_type", "docId", "fileType"}` gives the uploaded file's
+stored type or, failing that, the type of `fileName`'s extension ("" when it
+is not a programming file). A rejected join gets
 `{"type": "error", "code": "invalid_room_id" | "room_not_found" | "room_exists"
 | "invalid_upload" | "upload_too_large", ...}`.
 """
@@ -95,6 +100,13 @@ class CollabServer:
                     "type": "sync",
                     "docId": session.doc_id,
                     "snapshot": snapshot_to_dict(snap),
+                }))
+        elif mtype == "file_type":
+            if session.doc_id and msg.get("docId") == session.doc_id:
+                await session.ws.send(dumps({
+                    "type": "file_type",
+                    "docId": session.doc_id,
+                    "fileType": self.hub.file_type_for(session.doc_id, msg.get("fileName")),
                 }))
         elif mtype == "save":
             if session.doc_id:

@@ -18,6 +18,7 @@ from websockets import broadcast as ws_broadcast
 
 from crdt import (CharId, Character, DeletionOp, DocumentSnapshot, InsertionOp, Replica,
                   as_char_id, _as_uint)
+from file_types import file_type_of
 from repository import FileRepository
 from snapshot import dumps
 
@@ -247,6 +248,16 @@ class DocumentHub:
             print(f'[Hub] WARNING: Failed to persist {what} to document "{doc_id}"', flush=True)
 
     # -- persistence helpers ----------------------------------------------
+    def file_type_for(self, doc_id: str, file_name: object) -> str:
+        """The programming-language extension to offer as the document's
+        "original format": an uploaded file's stored type wins; otherwise the
+        server checks the extension of the name the client shows (`file_name`).
+        Returns "" for non-programming names."""
+        room = self.rooms.get(doc_id)
+        if room is not None and room.file_type:
+            return room.file_type
+        return file_type_of(file_name)
+
     def get_snapshot(self, doc_id: str) -> Optional[DocumentSnapshot]:
         room = self.open_room(doc_id)
         return self.snapshot_of(room) if room else None
