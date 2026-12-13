@@ -197,15 +197,21 @@ export default function App() {
   const handleJoined = useCallback((docId, serverTitle) => {
     lastJoinedRef.current = docId;
     roomsToCreateRef.current.delete(docId);
+    // Remember an uploaded file's name so it can be downloaded in the same
+    // format later, even after the document is renamed.
+    const upload = uploadsRef.current.get(docId);
+    const fileName = upload ? upload.title : null;
     uploadsRef.current.delete(docId);
     setDocuments((prev) => {
       const now = Date.now();
       let updated;
       if (prev.some((d) => d.id === docId)) {
-        updated = prev.map((d) => (d.id === docId ? { ...d, lastOpened: now } : d));
+        updated = prev.map((d) =>
+          d.id === docId ? { ...d, lastOpened: now, ...(fileName ? { fileName } : {}) } : d
+        );
       } else {
         const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
-        updated = [...prev, { id: docId, title, lastOpened: now }];
+        updated = [...prev, { id: docId, title, lastOpened: now, ...(fileName ? { fileName } : {}) }];
       }
       saveDocuments(updated);
       return updated;
@@ -600,6 +606,7 @@ export default function App() {
         <DocumentPane
           docId={activeDocId}
           docTitle={activeDoc.title}
+          fileName={activeDoc.fileName}
           onRenameDoc={handleUpdateTitle}
           text={text}
           onLocalTextChange={handleLocalTextChange}

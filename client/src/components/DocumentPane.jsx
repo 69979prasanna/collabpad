@@ -14,6 +14,7 @@ import { Ribbon, FONTS } from './Ribbon';
 import { FindBar } from './FindBar';
 import { renderMarkdown } from '../lib/markdown';
 import { useDictation } from '../hooks/useDictation';
+import { buildExport, exportFormats, extensionOf } from '../lib/exportFile';
 import {
   toggleInline,
   setHeading,
@@ -25,10 +26,6 @@ import {
   replaceAllSplices,
 } from '../lib/textEdits';
 
-function downloadName(title) {
-  const clean = (title || 'document').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim() || 'document';
-  return /\.[A-Za-z0-9]{1,8}$/.test(clean) ? clean : `${clean}.txt`;
-}
 
 async function writeClipboard(textToCopy) {
   try {
@@ -58,6 +55,7 @@ function MarkdownPreview({ text }) {
 export function DocumentPane({
   docId,
   docTitle,
+  fileName,
   onRenameDoc,
   text,
   onLocalTextChange,
@@ -228,12 +226,18 @@ export function DocumentPane({
 
   // ------------------------------------------------------------- Commands
 
-  const handleDownload = () => {
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  // Name used to pick the export formats: the title, or the title plus the
+  // uploaded file's extension when a rename dropped it ("Hello" from Hello.java)
+  const fileExt = extensionOf(fileName);
+  const exportName = extensionOf(docTitle) || !fileExt ? docTitle : `${docTitle}.${fileExt}`;
+  const formats = useMemo(() => exportFormats(exportName), [exportName]);
+
+  const handleDownload = (formatId) => {
+    const { blob, filename } = buildExport(text, formatId, exportName);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = downloadName(docTitle);
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -290,7 +294,7 @@ export function DocumentPane({
         }
         return undefined;
       case 'download':
-        return handleDownload();
+        return handleDownload(arg);
       default:
         return undefined;
     }
@@ -363,6 +367,7 @@ export function DocumentPane({
         onPrefs={onEditorPrefs}
         dictation={dictation}
         findOpen={findMode}
+        downloadFormats={formats}
         onCommand={onCommand}
       />
 
