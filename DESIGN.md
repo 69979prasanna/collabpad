@@ -107,7 +107,7 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
     }
     ```
   - Parses with a real JSON parser and stays backwards-compatible: missing `"deleted"` defaults to `false`; missing `"pendingDeletions"` defaults to an empty list, so legacy snapshots still load.
-  - Rooms created from an uploaded programming file also carry `"fileType"` (for example `"java"`). It is written only when set, is re-checked against the programming-language list on load, and is room metadata only: the CRDT engines never use it. Clients offer "Download in the original format" only when a snapshot has it.
+  - Rooms created from an uploaded programming file also carry `"fileType"` (for example `"java"`). It is written only when set, is re-checked against the programming-language list on load, and is room metadata only: the CRDT engines never use it. Clients ask for the original format with a `file_type` message (below) rather than reading it from the snapshot.
 - **`FileRepository` (`server_py/repository.py`)**:
   - `save(snapshot)`:
     1. Writes the complete snapshot JSON into a temporary file `<dataDir>/<docId>.tmp`.
@@ -154,6 +154,8 @@ All WebSocket messages are encoded as UTF-8 JSON text frames. Message types: `jo
 Add `"create": true` to create the room if it does not exist. `siteId` is only a request; the server may assign a different one (returned in `joined`).
 
 Creating a room from an uploaded file adds `"text"` (the file's text), `"title"` and `"fileName"` (the uploaded file's name). The server checks the file name's extension against the programming-language list in `server_py/file_types.py` (`.java`, `.py`, `.c`, `.cpp`, `.js`, ...). For a programming file it stores the extension with the room as its file type; prose and data files (`.txt`, `.md`, `.csv`, `.pdf`, `.docx`, ...) get none. The client cannot set the file type itself.
+
+After joining, and again after a rename, the client sends `{"type": "file_type", "docId", "fileName"}` with the name it shows for the document. The server replies `{"type": "file_type", "docId", "fileType"}`: the uploaded file's stored type if the room has one, otherwise the type of `fileName`'s extension, or `""` when it is not a programming file. So a document named `main.cpp` offers "Original format (.cpp)" even though it was never uploaded. The client offers that download only when `fileType` is non-empty. Names are per-browser, so this type is answered per request and never stored.
 
 #### Insertion Operation:
 ```json

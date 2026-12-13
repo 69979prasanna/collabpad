@@ -2,9 +2,10 @@
 // Download the document as Word (.docx), plain text (.txt), or in its
 // original programming-language format (.java, .py, .c, ...).
 //
-// Whether a document has an original format is decided by the server: when a
-// file is uploaded, the server checks its extension and, for programming files
-// only, stores it with the room as `fileType`. The client never guesses it.
+// Whether a document has an original format is decided by the server: it
+// checks the extension of the uploaded file (stored with the room) or, for
+// other documents, of the document's name (e.g. "main.cpp"), and answers with
+// a `fileType` for programming files only. The client never guesses it.
 //
 // The .docx is built here without any library: a Word file is a ZIP archive of
 // a few XML parts. Code files keep every line verbatim in a monospace font;

@@ -115,3 +115,42 @@ async def test_rooms_created_without_an_upload_have_no_type(server):
     c = await server.client()
     joined = await c.join("plain-room")
     assert "fileType" not in joined["snapshot"]
+
+
+async def file_type(client, doc_id, file_name):
+    await client.send(type="file_type", docId=doc_id, fileName=file_name)
+    reply = await client.recv_type("file_type")
+    assert reply["docId"] == doc_id
+    return reply["fileType"]
+
+
+async def test_server_checks_the_extension_of_a_documents_name(server):
+    # A document that was never uploaded (e.g. the "main.cpp" starter doc)
+    c = await server.client()
+    await c.join("main-cpp")
+    assert await file_type(c, "main-cpp", "main.cpp") == "cpp"
+    assert await file_type(c, "main-cpp", "Solver.JAVA") == "java"
+    # Asked again after a rename to a non-code name: no original format
+    assert await file_type(c, "main-cpp", "notes.md") == ""
+    assert await file_type(c, "main-cpp", "Architecture Specs") == ""
+    assert await file_type(c, "main-cpp", 42) == ""
+    # Only answered from the name; nothing is stored with the room
+    assert "fileType" not in await c.snapshot("main-cpp")
+
+
+async def test_an_uploaded_files_type_wins_over_its_name(server):
+    c = await server.client()
+    await c.send(type="join", docId="up-renamed", siteId=0, create=True,
+                 text="class Hello {}\n", title="Hello.java", fileName="Hello.java")
+    await c.recv(2.0)
+    assert await file_type(c, "up-renamed", "Greeting.py") == "java"
+    assert await file_type(c, "up-renamed", "notes") == "java"
+
+
+async def test_file_type_is_only_answered_for_the_joined_room(server):
+    c = await server.client()
+    await c.join("room-a")
+    await c.send(type="file_type", docId="room-b", fileName="x.py")
+    await c.send(type="file_type", docId="room-a", fileName="x.go")
+    reply = await c.recv_type("file_type")
+    assert (reply["docId"], reply["fileType"]) == ("room-a", "go")
