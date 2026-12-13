@@ -4,7 +4,17 @@
 // text line by line with identical typography. The mirror gives line numbers
 // that follow wrapped lines, the current-line highlight, and exact positions
 // for remote carets and selections (measured with DOM Ranges).
-import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 // Line (1-based) and column (0-based) of a string offset.
 export function lineColAt(text, pos) {
@@ -19,27 +29,97 @@ export function lineColAt(text, pos) {
   return { line, col: Math.max(0, pos - lineStart) };
 }
 
-const Row = memo(function Row({ number, text, current }) {
+// Offset of the first character of every line
+function lineStartsOf(text) {
+  const starts = [0];
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+function lineColFromStarts(starts, pos) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= pos) lo = mid;
+    else hi = mid - 1;
+  }
+  return { line: lo + 1, col: pos - starts[lo] };
+}
+
+// Formatting marks: spaces and tabs get a drawn symbol (a pseudo-element, so
+// the text and its width stay exactly as typed), line ends get a pilcrow.
+function renderMarks(text, isLast) {
+  const parts = [];
+  let run = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t') {
+      if (run) parts.push(run);
+      run = '';
+      parts.push(
+        <span key={i} className={ch === ' ' ? 'ws ws-space' : 'ws ws-tab'}>
+          {ch}
+        </span>
+      );
+    } else {
+      run += ch;
+    }
+  }
+  if (run) parts.push(run);
+  if (!isLast) parts.push(<span key="eol" className="ws-eol" />);
+  return parts;
+}
+
+const Row = memo(function Row({ number, text, current, marks, isLast }) {
   return (
     <div className={`editor-row ${current ? 'is-current' : ''}`}>
       <span className="editor-ln">{number}</span>
-      <span className="editor-line-text">{text}</span>
+      <span className="editor-line-text">{marks ? renderMarks(text, isLast) : text}</span>
     </div>
   );
 });
 
-export function Editor({
-  text,
-  onLocalTextChange,
-  remoteCursors = {},
-  onCursorChange,
-  onCaretChange,
-  wrap = true,
-  lineNumbers = true,
-}) {
+// Text node and offset for column `col` of a mirror line (which may be split
+// into several text nodes when formatting marks are shown).
+function pointAt(span, col) {
+  const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+  let remaining = col;
+  let last = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    last = node;
+    if (remaining <= node.length) return [node, remaining];
+    remaining -= node.length;
+  }
+  return last ? [last, last.length] : null;
+}
+
+export const Editor = forwardRef(function Editor(
+  {
+    text,
+    onLocalTextChange,
+    remoteCursors = {},
+    onCursorChange,
+    onCaretChange,
+    onKeyCommand,
+    onHistoryBoundary,
+    onNativeHistory,
+    wrap = true,
+    lineNumbers = true,
+    showMarks = false,
+    spellcheck = false,
+    fontFamily,
+    fontSize = 13.5,
+    highlights = [],
+    activeHighlight = -1,
+  },
+  ref
+) {
   const textareaRef = useRef(null);
+  const scrollRef = useRef(null);
   const surfaceRef = useRef(null);
   const mirrorRef = useRef(null);
+  const pendingSelectionRef = useRef(null);
   const [caretLine, setCaretLine] = useState(1);
   const [focused, setFocused] = useState(false);
   const [layoutTick, setLayoutTick] = useState(0);
@@ -73,13 +153,13 @@ export function Editor({
     if (!row) return null;
     const span = row.lastChild;
     const base = surface.getBoundingClientRect();
-    const node = span.firstChild;
+    const point = col > 0 || span.firstChild ? pointAt(span, col) : null;
+    const node = point ? point[0] : null;
     let rect;
     if (node) {
       const range = document.createRange();
-      const offset = Math.min(col, node.length);
-      range.setStart(node, offset);
-      range.setEnd(node, offset);
+      range.setStart(node, point[1]);
+      range.setEnd(node, point[1]);
       const rects = range.getClientRects();
       rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
     } else {
@@ -105,17 +185,20 @@ export function Editor({
       const row = mirror.children[ln - 1];
       if (!row) break;
       const span = row.lastChild;
-      const node = span.firstChild;
-      if (!node) {
+      const length = span.textContent.length;
+      if (!length) {
+        if (ln === end.line && ln !== start.line) continue;
         const r = span.getBoundingClientRect();
         out.push({ left: r.left - base.left, top: r.top - base.top, width: 6, height: r.height });
         continue;
       }
-      const from = ln === start.line ? Math.min(start.col, node.length) : 0;
-      const to = ln === end.line ? Math.min(end.col, node.length) : node.length;
-      if (to <= from && ln !== end.line) continue;
-      range.setStart(node, from);
-      range.setEnd(node, Math.max(from, to));
+      const from = ln === start.line ? Math.min(start.col, length) : 0;
+      const to = ln === end.line ? Math.min(end.col, length) : length;
+      if (to <= from) continue;
+      const a = pointAt(span, from);
+      const b = pointAt(span, to);
+      range.setStart(a[0], a[1]);
+      range.setEnd(b[0], b[1]);
       for (const r of range.getClientRects()) {
         if (r.width > 0) {
           out.push({ left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height });
@@ -149,7 +232,7 @@ export function Editor({
       next.push({ siteId, name: rc.name, color: rc.color, lastSeen: rc.lastSeen, caret, selection });
     }
     setMarks(next);
-  }, [remoteCursors, lines, wrap, lineNumbers, layoutTick, measure, measureSelection, clamp]);
+  }, [remoteCursors, lines, wrap, lineNumbers, showMarks, fontFamily, fontSize, layoutTick, measure, measureSelection, clamp]);
 
   // Track and broadcast the local caret (and selection anchor, if any)
   const reportCaret = useCallback(() => {
@@ -162,7 +245,7 @@ export function Editor({
     const head = lineColAt(value, caretPos);
     setCaretLine(head.line);
     if (onCaretChange) {
-      onCaretChange({ ...head, selected: Math.abs(ta.selectionEnd - ta.selectionStart) });
+      onCaretChange({ ...head, pos: caretPos, selected: Math.abs(ta.selectionEnd - ta.selectionStart) });
     }
     if (onCursorChange) {
       const cursor = { line: head.line, col: head.col, index: caretPos };
@@ -171,10 +254,127 @@ export function Editor({
     }
   }, [onCursorChange, onCaretChange]);
 
+  // Find-and-replace highlights (capped so huge match counts stay fast)
+  const lineStarts = useMemo(() => lineStartsOf(text), [text]);
+  const [hitRects, setHitRects] = useState([]);
+  useLayoutEffect(() => {
+    if (!highlights.length) {
+      setHitRects((prev) => (prev.length ? [] : prev));
+      return;
+    }
+    const out = [];
+    const limit = Math.min(highlights.length, 400);
+    const first = activeHighlight >= limit ? activeHighlight : -1;
+    const indexes = [...Array(limit).keys()];
+    if (first >= 0) indexes.push(first);
+    for (const i of indexes) {
+      const h = highlights[i];
+      const rects = measureSelection(lineColFromStarts(lineStarts, h.start), lineColFromStarts(lineStarts, h.end));
+      for (const r of rects) out.push({ ...r, current: i === activeHighlight, key: `${i}-${out.length}` });
+    }
+    setHitRects(out);
+  }, [highlights, activeHighlight, lineStarts, wrap, lineNumbers, showMarks, fontFamily, fontSize, layoutTick, measureSelection]);
+
+  // Apply a selection requested together with an edit, once the new text is in
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    const ta = textareaRef.current;
+    if (!pending || !ta) return;
+    pendingSelectionRef.current = null;
+    const max = ta.value.length;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(Math.min(pending.start, max), Math.min(pending.end, max));
+    scrollToOffset(Math.min(pending.end, max));
+    reportCaret();
+  });
+
+  // Keep the given text offset visible inside the scrolling pane
+  const scrollToOffset = useCallback(
+    (pos) => {
+      const scroller = scrollRef.current;
+      const surface = surfaceRef.current;
+      const ta = textareaRef.current;
+      if (!scroller || !surface || !ta) return;
+      const { line, col } = lineColAt(ta.value, pos);
+      const caret = measure(line, col);
+      if (!caret) return;
+      const sRect = scroller.getBoundingClientRect();
+      const base = surface.getBoundingClientRect();
+      const top = base.top - sRect.top + scroller.scrollTop + caret.top;
+      const margin = caret.height * 3;
+      if (top < scroller.scrollTop + margin) {
+        scroller.scrollTop = Math.max(0, top - margin);
+      } else if (top + caret.height > scroller.scrollTop + scroller.clientHeight - margin) {
+        scroller.scrollTop = top + caret.height - scroller.clientHeight + margin;
+      }
+      const left = base.left - sRect.left + scroller.scrollLeft + caret.left;
+      if (left < scroller.scrollLeft + 40 || left > scroller.scrollLeft + scroller.clientWidth - 40) {
+        scroller.scrollLeft = Math.max(0, left - scroller.clientWidth / 2);
+      }
+    },
+    [measure]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => textareaRef.current && textareaRef.current.focus({ preventScroll: true }),
+      getSelection: () => {
+        const ta = textareaRef.current;
+        if (!ta) return { start: 0, end: 0 };
+        return { start: ta.selectionStart, end: ta.selectionEnd };
+      },
+      // Select now (text unchanged) or right after the next text update
+      select: (start, end, { afterUpdate = false } = {}) => {
+        if (afterUpdate) {
+          pendingSelectionRef.current = { start, end };
+          return;
+        }
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.focus({ preventScroll: true });
+        ta.setSelectionRange(start, end);
+        scrollToOffset(end);
+        reportCaret();
+      },
+      scrollToOffset,
+    }),
+    [scrollToOffset, reportCaret]
+  );
+
+  // The browser's own Edit > Undo / Redo (and some IMEs) arrive as beforeinput
+  // events; route them to the CRDT history instead of the textarea's.
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta || !onNativeHistory) return undefined;
+    const handle = (e) => {
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault();
+        onNativeHistory(e.inputType === 'historyUndo' ? 'undo' : 'redo');
+      }
+    };
+    ta.addEventListener('beforeinput', handle);
+    return () => ta.removeEventListener('beforeinput', handle);
+  }, [onNativeHistory]);
+
+
   const handleChange = (e) => {
     onLocalTextChange(e.target.value, e.target.selectionStart);
     reportCaret();
   };
+
+  const NAV_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];
+  const handleKeyDown = (e) => {
+    if (onKeyCommand) onKeyCommand(e);
+    if (!e.defaultPrevented && NAV_KEYS.includes(e.key) && onHistoryBoundary) onHistoryBoundary();
+  };
+
+  const surfaceStyle = {
+    '--gutter-digits': digits,
+    '--editor-size': `${fontSize}px`,
+    '--editor-line': `${Math.round(fontSize * 1.75)}px`,
+  };
+  if (fontFamily) surfaceStyle['--editor-font'] = fontFamily;
 
   // The textarea never scrolls itself; the surrounding pane scrolls instead.
   const pinScroll = (e) => {
@@ -183,21 +383,35 @@ export function Editor({
   };
 
   return (
-    <div className="editor-scroll">
+    <div className="editor-scroll" ref={scrollRef}>
       <div
         ref={surfaceRef}
         className={`editor-surface ${wrap ? 'is-wrap' : 'is-nowrap'} ${lineNumbers ? '' : 'no-gutter'} ${
           focused ? 'is-focused' : ''
-        }`}
-        style={{ '--gutter-digits': digits }}
+        } ${showMarks ? 'show-marks' : ''}`}
+        style={surfaceStyle}
       >
         <div className="editor-mirror" ref={mirrorRef} aria-hidden="true">
           {lines.map((line, i) => (
-            <Row key={i} number={i + 1} text={line} current={focused && caretLine === i + 1} />
+            <Row
+              key={i}
+              number={i + 1}
+              text={line}
+              current={focused && caretLine === i + 1}
+              marks={showMarks}
+              isLast={i === lines.length - 1}
+            />
           ))}
         </div>
 
         <div className="editor-marks editor-marks-below" aria-hidden="true">
+          {hitRects.map((r) => (
+            <div
+              key={r.key}
+              className={`find-hit ${r.current ? 'is-current' : ''}`}
+              style={{ left: r.left, top: r.top, width: r.width, height: r.height }}
+            />
+          ))}
           {marks.flatMap((m) =>
             m.selection.map((r, i) => (
               <div
@@ -216,7 +430,9 @@ export function Editor({
           onChange={handleChange}
           onSelect={reportCaret}
           onKeyUp={reportCaret}
+          onKeyDown={handleKeyDown}
           onClick={reportCaret}
+          onMouseDown={onHistoryBoundary}
           onFocus={() => {
             setFocused(true);
             reportCaret();
@@ -224,7 +440,7 @@ export function Editor({
           onBlur={() => setFocused(false)}
           onScroll={pinScroll}
           wrap={wrap ? 'soft' : 'off'}
-          spellCheck={false}
+          spellCheck={spellcheck}
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
@@ -266,4 +482,4 @@ export function Editor({
       </div>
     </div>
   );
-}
+});

@@ -288,3 +288,161 @@ test('an image upload is refused with a message and nothing changes', async ({ b
   await expect(ann.page).toHaveURL(new RegExp(`room=${id}$`));
   await ann.context.close();
 });
+
+// ------------------------------------------------------------ Editing tools
+
+test('undo removes only my own edits, for everyone, and redo brings them back', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  const bob = await openUser(browser, id);
+
+  await ann.editor.click();
+  await ann.page.keyboard.type('mine ');
+  await expect(bob.editor).toHaveValue('mine ');
+  await placeCaret(bob.editor, 5);
+  await bob.page.keyboard.type('theirs');
+  await expect(ann.editor).toHaveValue('mine theirs');
+
+  await ann.editor.focus();
+  await ann.page.keyboard.press('Control+z');
+  await expect(ann.editor).toHaveValue('theirs');
+  await expect(bob.editor).toHaveValue('theirs');
+
+  await ann.page.keyboard.press('Control+y');
+  await expect(ann.editor).toHaveValue('mine theirs');
+  await expect(bob.editor).toHaveValue('mine theirs');
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('toolbar formatting edits the text and syncs to other users', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  const bob = await openUser(browser, id);
+
+  await ann.editor.click();
+  await ann.page.keyboard.type('Title\nhello world');
+  await ann.editor.evaluate((el) => el.setSelectionRange(12, 17));
+  await ann.page.getByRole('button', { name: 'Bold' }).click();
+  await expect(ann.editor).toHaveValue('Title\nhello **world**');
+
+  await ann.page.getByRole('button', { name: 'Bulleted list' }).click();
+  await expect(ann.editor).toHaveValue('Title\n- hello **world**');
+
+  await placeCaret(ann.editor, 2);
+  await ann.page.getByRole('button', { name: 'Paragraph style' }).click();
+  await ann.page.getByRole('menuitemradio', { name: 'Heading 1' }).click();
+  await expect(ann.editor).toHaveValue('# Title\n- hello **world**');
+  await expect(bob.editor).toHaveValue('# Title\n- hello **world**');
+
+  // The toolbar's Undo reverts the last command only
+  await ann.page.getByRole('button', { name: 'Undo' }).click();
+  await expect(bob.editor).toHaveValue('Title\n- hello **world**');
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('find and replace changes every match for everyone in one undo step', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  const bob = await openUser(browser, id);
+
+  await ann.editor.click();
+  await ann.page.keyboard.type('cat dog Cat');
+  await expect(bob.editor).toHaveValue('cat dog Cat');
+
+  await ann.page.keyboard.press('Control+h');
+  await ann.page.getByLabel('Find in document').fill('cat');
+  await expect(ann.page.locator('.findbar-count')).toHaveText('1 of 2');
+  await ann.page.getByLabel('Match case').click();
+  await expect(ann.page.locator('.findbar-count')).toHaveText('1 of 1');
+  await ann.page.getByLabel('Match case').click();
+  await ann.page.getByLabel('Replace with').fill('bird');
+  await ann.page.getByRole('button', { name: 'Replace all' }).click();
+  await expect(bob.editor).toHaveValue('bird dog bird');
+  await expect(ann.page.locator('.findbar-count')).toHaveText('No results');
+
+  await ann.page.getByRole('button', { name: 'Undo' }).click();
+  await expect(bob.editor).toHaveValue('cat dog Cat');
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('the Markdown preview renders the document beside the editor', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await ann.editor.click();
+  await ann.page.keyboard.type('# Hello\n\n- one\n- **two**');
+
+  await ann.page.getByRole('button', { name: 'Markdown preview' }).click();
+  await ann.page.getByRole('menuitemradio', { name: 'Editor and preview' }).click();
+  const preview = ann.page.getByRole('region', { name: 'Markdown preview' });
+  await expect(preview.getByRole('heading', { level: 1 })).toHaveText('Hello');
+  await expect(preview.getByRole('listitem')).toHaveText(['one', 'two']);
+  await expect(preview.locator('strong')).toHaveText('two');
+  await expect(ann.editor).toBeVisible();
+
+  await ann.context.close();
+});
+
+test('dictated phrases are typed at the caret and sync (fake speech service)', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const context = await browser.newContext();
+  // Stand-in for the browser's speech service: no microphone in CI
+  await context.addInitScript(() => {
+    window.SpeechRecognition = window.webkitSpeechRecognition = class {
+      start() {
+        window.__speech = this;
+      }
+      stop() {
+        this.onend && this.onend();
+      }
+      abort() {
+        this.stop();
+      }
+    };
+    window.__say = (text, isFinal) => {
+      const result = [{ transcript: text }];
+      result.isFinal = isFinal;
+      window.__speech.onresult({ resultIndex: 0, results: [result] });
+    };
+  });
+  const page = await context.newPage();
+  await page.goto(`/?room=${id}`);
+  await expect(page.getByLabel('Status: Connected')).toBeVisible();
+  const bob = await openUser(browser, id);
+  const editor = page.getByLabel('Code and text collaborative editor');
+
+  await editor.click();
+  await page.keyboard.type('Note:');
+  await page.getByRole('button', { name: /^Dictate/ }).click();
+  await expect(page.getByText('Listening…')).toBeVisible();
+
+  await page.evaluate(() => window.__say('hello wor', false));
+  await expect(page.locator('.dictation-interim')).toHaveText('hello wor');
+  await expect(editor).toHaveValue('Note:');
+
+  await page.evaluate(() => window.__say('hello world', true));
+  await expect(editor).toHaveValue('Note: hello world');
+  await expect(bob.editor).toHaveValue('Note: hello world');
+
+  await page.getByRole('button', { name: 'Stop dictating' }).click();
+  await expect(page.getByText('Listening…')).toBeHidden();
+
+  await context.close();
+  await bob.context.close();
+});
+
+test('spell check and view settings are remembered after reload', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await expect(ann.editor).toHaveAttribute('spellcheck', 'false');
+  await ann.page.getByRole('button', { name: 'Check spelling' }).click();
+  await ann.page.getByLabel('Font, changes only your view').selectOption('serif');
+  await ann.page.reload();
+  await expect(ann.page.getByLabel('Status: Connected')).toBeVisible();
+  await expect(ann.editor).toHaveAttribute('spellcheck', 'true');
+  await expect(ann.page.getByLabel('Font, changes only your view')).toHaveValue('serif');
+  await ann.context.close();
+});

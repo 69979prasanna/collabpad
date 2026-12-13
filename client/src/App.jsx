@@ -9,8 +9,9 @@ import { ShareModal, inviteUrlFor } from './components/ShareModal';
 import { useCollabSocket } from './hooks/useCollabSocket';
 import { useTheme } from './lib/theme';
 import { usePersistentPrefs } from './lib/prefs';
-import { EngineBridge, CharId } from './engine/engineBridge';
+import { EngineBridge } from './engine/engineBridge';
 import { importFile, ImportError } from './lib/fileImport';
+import { applySplices, UndoHistory } from './lib/localEdits';
 
 // Default documents loaded on first visit
 const DEFAULT_DOCUMENTS = [
@@ -153,6 +154,11 @@ export default function App() {
   const [editorPrefs, setEditorPrefs] = usePersistentPrefs('collabpad_editor', {
     wrap: true,
     lineNumbers: true,
+    font: 'mono',
+    fontSize: 13.5,
+    showMarks: false,
+    spellcheck: false,
+    preview: 'off',
   });
 
   const toggleLeft = useCallback(() => {
@@ -319,16 +325,42 @@ export default function App() {
     onJoinError: handleJoinError,
   });
 
-  // Local text modification handler: converts textarea changes into RGA operations
+  // Undo history of this user's own edits, per document
+  const historyRef = useRef(new UndoHistory());
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+  const syncHistoryState = useCallback(() => {
+    const h = historyRef.current;
+    setHistoryState((prev) =>
+      prev.canUndo === h.canUndo && prev.canRedo === h.canRedo ? prev : { canUndo: h.canUndo, canRedo: h.canRedo }
+    );
+  }, []);
+  useEffect(() => {
+    historyRef.current = new UndoHistory();
+    syncHistoryState();
+  }, [activeDocId, syncHistoryState]);
+
+  // Apply local splices ({ from, to, insert } in current-text offsets) as RGA
+  // operations, record them for undo, and show the result.
+  const applyLocalEdits = useCallback(
+    (splices, kind = 'other') => {
+      if (isRemoteUpdatingRef.current || !engineRef.current || !splices.length) return;
+      const undo = applySplices(engineRef.current, splices, sendOperation);
+      historyRef.current.record(undo, kind);
+      syncHistoryState();
+      setText(engineRef.current.getText());
+    },
+    [sendOperation, syncHistoryState]
+  );
+
+  // Local text modification handler: converts textarea changes into one splice
   const handleLocalTextChange = useCallback(
-    (newText, cursorPos) => {
+    (newText) => {
       if (isRemoteUpdatingRef.current || !engineRef.current) return;
 
       const oldText = text;
       if (newText === oldText) return;
 
-      // Fast character insertion detection
-      // Find common prefix
+      // Common prefix and suffix; what lies between them changed
       let prefix = 0;
       while (
         prefix < oldText.length &&
@@ -337,8 +369,6 @@ export default function App() {
       ) {
         prefix++;
       }
-
-      // Find common suffix
       let suffix = 0;
       while (
         suffix < oldText.length - prefix &&
@@ -348,46 +378,38 @@ export default function App() {
         suffix++;
       }
 
-      // Process deletions first
-      const deletedCount = oldText.length - prefix - suffix;
-      if (deletedCount > 0) {
-        for (let i = prefix + deletedCount - 1; i >= prefix; i--) {
-          const targetId = engineRef.current.getIdAt(i);
-          if (targetId && !targetId.isRoot()) {
-            const delOp = engineRef.current.localDelete(targetId);
-            if (delOp) {
-              sendOperation({
-                type: 'delete',
-                siteId: delOp.siteId,
-                clock: delOp.clock,
-                targetId: { siteId: delOp.targetId.siteId, clock: delOp.targetId.clock },
-              });
-            }
-          }
-        }
-      }
-
-      const insertedText = newText.substring(prefix, newText.length - suffix);
-
-      // Apply insertions
-      if (insertedText.length > 0) {
-        let currentAfterId =
-          prefix > 0 ? engineRef.current.getIdAt(prefix - 1) : CharId.root();
-
-        for (let i = 0; i < insertedText.length; i++) {
-          const ch = insertedText[i];
-          const op = engineRef.current.localInsertAfter(currentAfterId, ch);
-          currentAfterId = new CharId(op.id.siteId, op.id.clock);
-
-          // Transmit over WebSocket
-          sendOperation(op);
-        }
-      }
-
-      setText(newText);
+      const to = oldText.length - suffix;
+      const insert = newText.substring(prefix, newText.length - suffix);
+      const removed = to - prefix;
+      const kind =
+        removed === 0 && insert.length === 1 && insert !== '\n'
+          ? 'char'
+          : removed === 1 && insert.length === 0
+          ? 'backspace'
+          : 'other';
+      applyLocalEdits([{ from: prefix, to, insert }], kind);
     },
-    [text, sendOperation]
+    [text, applyLocalEdits]
   );
+
+  // Undo / redo this user's own edits; returns the caret offset, or null
+  const runHistory = useCallback(
+    (direction) => {
+      if (isRemoteUpdatingRef.current || !engineRef.current) return null;
+      const h = historyRef.current;
+      const result = direction === 'undo'
+        ? h.undo(engineRef.current, sendOperation)
+        : h.redo(engineRef.current, sendOperation);
+      syncHistoryState();
+      if (!result) return null;
+      setText(engineRef.current.getText());
+      return result.caret;
+    },
+    [sendOperation, syncHistoryState]
+  );
+  const handleUndo = useCallback(() => runHistory('undo'), [runHistory]);
+  const handleRedo = useCallback(() => runHistory('redo'), [runHistory]);
+  const handleHistoryBoundary = useCallback(() => historyRef.current.breakGroup(), []);
 
   // Active doc title
   const activeDoc = documents.find((d) => d.id === activeDocId) || {
@@ -581,6 +603,12 @@ export default function App() {
           onRenameDoc={handleUpdateTitle}
           text={text}
           onLocalTextChange={handleLocalTextChange}
+          onEdit={applyLocalEdits}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onHistoryBoundary={handleHistoryBoundary}
+          canUndo={historyState.canUndo}
+          canRedo={historyState.canRedo}
           remoteCursors={remoteCursors}
           onCursorChange={sendCursor}
           connectionStatus={connectionStatus}
