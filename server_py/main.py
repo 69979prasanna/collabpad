@@ -13,14 +13,15 @@ file_type / error.
 that exists; `join` with `"create": true` creates it if needed. A create may
 carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units),
 `"title"` and `"fileName"`; it must then name a new room. The server checks the
-file name's extension and, for programming files only, stores it with the room;
-snapshots then carry it as `"fileType"` (e.g. "java"). `{"type": "file_type",
-"docId", "fileName"}` asks which original format the joined document has; the
-reply `{"type": "file_type", "docId", "fileType"}` gives the uploaded file's
-stored type or, failing that, the type of `fileName`'s extension ("" when it
-is not a programming file). A rejected join gets
-`{"type": "error", "code": "invalid_room_id" | "room_not_found" | "room_exists"
-| "invalid_upload" | "upload_too_large", ...}`.
+file name's extension (server_py/file_types.py): formats it can't import are
+refused, and any accepted extension (.java, .pdf, .docx, .md, .csv, ...) is
+stored with the room; snapshots then carry it as `"fileType"` (e.g. "java").
+`{"type": "file_type", "docId", "fileName"}` asks which original format the
+joined document has; the reply `{"type": "file_type", "docId", "fileType"}`
+gives the uploaded file's stored type or, failing that, the type of
+`fileName`'s extension ("" when it has no accepted extension). A rejected join
+gets `{"type": "error", "code": "invalid_room_id" | "room_not_found" |
+"room_exists" | "invalid_upload" | "unsupported_file" | "upload_too_large", ...}`.
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ from websockets.exceptions import ConnectionClosed
 from hub import DocumentHub, Session
 from repository import FileRepository
 from site_ids import SiteIdAllocator
-from file_types import file_type_of
+from file_types import extension_of, file_type_of, is_unsupported
 from snapshot import dumps, snapshot_to_dict
 
 MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB per WebSocket frame
@@ -179,11 +180,18 @@ class CollabServer:
             await self.send_error(session, "room_exists", "A room with this id already exists.", doc_id)
             return False
         title = _CONTROL_CHARS.sub("", title).strip()[:MAX_TITLE_CHARS]
-        # The server, not the client, decides whether this is a programming file
+        # The server, not the client, decides which files are accepted and
+        # which original format the document keeps
         file_name = msg.get("fileName")
-        file_type = file_type_of(file_name if isinstance(file_name, str) else title)
+        file_name = file_name if isinstance(file_name, str) else title
+        if is_unsupported(file_name):
+            await self.send_error(session, "unsupported_file",
+                                  f".{extension_of(file_name)} files can't be imported. Upload a PDF, "
+                                  "Word (.docx), text, Markdown or code file.", doc_id)
+            return False
+        file_type = file_type_of(file_name)
         self.hub.create_room_with_text(doc_id, title, text, file_type)
-        kind = f".{file_type} source" if file_type else "a non-code file"
+        kind = f"a .{file_type} file" if file_type else "a file without an extension"
         log(f'[Session {session.id}] Created doc "{doc_id}" from an upload ({kind}).')
         return True
 

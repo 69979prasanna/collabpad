@@ -74,7 +74,7 @@ async def test_title_is_cleaned_and_capped(server):
     assert joined["title"].startswith("badname") and len(joined["title"]) == 120
 
 
-async def test_server_marks_an_uploaded_programming_file_with_its_type(server):
+async def test_server_marks_an_uploaded_file_with_its_type(server):
     c = await server.client()
     await c.send(type="join", docId="up-java", siteId=0, create=True,
                  text="class Hello {}\n", title="Hello.java", fileName="Hello.java")
@@ -94,14 +94,30 @@ async def test_the_file_type_survives_a_server_restart(server):
     assert (await c2.join("up-restart", create=False))["snapshot"]["fileType"] == "py"
 
 
-async def test_non_code_uploads_and_client_claims_get_no_type(server):
+async def test_every_accepted_kind_of_file_keeps_its_type(server):
     c = await server.client()
-    joined = await upload(c, "up-md", "# Notes\n", title="notes.md")
-    assert "fileType" not in joined["snapshot"]
-    # A client can't choose the type: only the file name's extension counts
+    for doc_id, name in [("up-md", "notes.md"), ("up-pdf", "4TH EXP CHEAT.pdf"),
+                         ("up-docx", "Letter.docx"), ("up-csv", "data.csv")]:
+        joined = await upload(c, doc_id, "text\n", title=name)
+        assert joined["snapshot"]["fileType"] == name.rsplit(".", 1)[1].lower()
+
+
+async def test_a_client_cannot_choose_the_type(server):
+    c = await server.client()
+    # Only the file name's extension counts, not a fileType the client sends
     await c.send(type="join", docId="up-claim", siteId=0, create=True,
-                 text="hi", title="notes.txt", fileName="notes.txt", fileType="java")
+                 text="hi", title="notes", fileName="notes", fileType="java")
     assert "fileType" not in (await c.recv(2.0))["snapshot"]
+
+
+async def test_the_server_refuses_formats_it_cannot_import(server):
+    c = await server.client()
+    for name in ["photo.png", "old.doc", "sheet.xlsx", "app.exe"]:
+        await c.send(type="join", docId="up-refused", siteId=0, create=True,
+                     text="looks like text", title=name, fileName=name)
+        reply = await c.recv(2.0)
+        assert reply["type"] == "error" and reply["code"] == "unsupported_file", name
+    assert not os.path.exists(os.path.join(server.data_dir, "up-refused.json"))
 
 
 async def test_the_file_name_decides_even_if_the_title_differs(server):
@@ -130,9 +146,12 @@ async def test_server_checks_the_extension_of_a_documents_name(server):
     await c.join("main-cpp")
     assert await file_type(c, "main-cpp", "main.cpp") == "cpp"
     assert await file_type(c, "main-cpp", "Solver.JAVA") == "java"
-    # Asked again after a rename to a non-code name: no original format
-    assert await file_type(c, "main-cpp", "notes.md") == ""
+    assert await file_type(c, "main-cpp", "notes.md") == "md"
+    assert await file_type(c, "main-cpp", "Report.pdf") == "pdf"
+    # Asked again after a rename to a name without an accepted extension
     assert await file_type(c, "main-cpp", "Architecture Specs") == ""
+    assert await file_type(c, "main-cpp", "Release v2.0") == ""
+    assert await file_type(c, "main-cpp", "photo.png") == ""
     assert await file_type(c, "main-cpp", 42) == ""
     # Only answered from the name; nothing is stored with the room
     assert "fileType" not in await c.snapshot("main-cpp")

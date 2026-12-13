@@ -13,6 +13,8 @@ export const ACCEPTED_HINT = 'PDF, Word (.docx), text, Markdown or code';
 
 // Formats that are definitely not text. Anything else is tried as UTF-8 text,
 // so every programming-language file works without listing its extension.
+// Keep in step with UNSUPPORTED_EXTENSIONS in server_py/file_types.py, which
+// also refuses these (and .doc).
 const BINARY_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'avif',
   'mp3', 'wav', 'ogg', 'flac', 'mp4', 'mov', 'avi', 'mkv', 'webm',
@@ -133,7 +135,7 @@ export async function importFile(file) {
       `"${file.name}" has ${text.length.toLocaleString()} characters; the limit is ${MAX_UPLOAD_CHARS.toLocaleString()}.`
     );
   }
-  // fileName goes to the server, which decides from its extension whether this
-  // is a programming file that can later be downloaded in the same format
+  // fileName goes to the server, which checks its extension and keeps it as
+  // the format the document can later be downloaded in
   return { text, title: file.name.slice(0, 120), fileName: file.name.slice(0, 255) };
 }

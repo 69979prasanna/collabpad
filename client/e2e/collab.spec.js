@@ -493,12 +493,35 @@ test('an uploaded Java file downloads as Word, plain text or .java', async ({ br
   await bob.context.close();
 });
 
-test('an uploaded Markdown file is not a programming file: no original format', async ({ browser }, testInfo) => {
+test('an uploaded Markdown file downloads as .md in its original format', async ({ browser }, testInfo) => {
   const ann = await openUser(browser, await room(testInfo));
   await uploadFile(ann.page, { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Notes\n') });
   await expect(ann.editor).toHaveValue('# Notes\n');
   await ann.page.getByRole('button', { name: 'Download' }).click();
-  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/, /Original format \(\.md\)/]);
+  const [file] = await Promise.all([
+    ann.page.waitForEvent('download'),
+    ann.page.getByRole('menuitem', { name: /Original format/ }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe('notes.md');
+  expect(readFileSync(await file.path(), 'utf-8')).toBe('# Notes\n');
+  await ann.context.close();
+});
+
+test('an uploaded PDF downloads as a PDF in its original format', async ({ browser }, testInfo) => {
+  const ann = await openUser(browser, await room(testInfo));
+  await uploadFile(ann.page, path.join(FIXTURES, 'hello.pdf'));
+  await expect(ann.editor).toHaveValue(/Hello from a PDF\s+Second line/);
+  await ann.page.getByRole('button', { name: 'Download' }).click();
+  await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/, /Original format \(\.pdf\)/]);
+  const [file] = await Promise.all([
+    ann.page.waitForEvent('download'),
+    ann.page.getByRole('menuitem', { name: /Original format/ }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe('hello.pdf');
+  const bytes = readFileSync(await file.path());
+  expect(bytes.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4');
+  expect(bytes.toString('latin1')).toContain('(Hello from a PDF');
   await ann.context.close();
 });
 

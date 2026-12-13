@@ -73,8 +73,8 @@ def test_file_type_is_written_only_when_set_and_survives_a_round_trip():
     assert snapshot_from_json(json.dumps(d)).file_type == "java"
 
 
-def test_a_stored_file_type_that_is_not_code_is_ignored():
+def test_a_stored_file_type_that_is_not_accepted_is_ignored():
     d = snapshot_to_dict(sample())
-    for bad in ("md", "../../etc", "", 7, None):
+    for bad in ("png", "../../etc", "2", "", 7, None):
         d["fileType"] = bad
         assert snapshot_from_json(json.dumps(d)).file_type == ""
