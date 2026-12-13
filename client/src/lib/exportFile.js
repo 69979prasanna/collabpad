@@ -1,21 +1,26 @@
 // client/src/lib/exportFile.js
 // Download the document as Word (.docx), plain text (.txt), or in its
-// original programming-language format (.java, .py, .c, ...).
+// original format: the extension of the uploaded file (.java, .pdf, .md, ...).
 //
 // Whether a document has an original format is decided by the server: it
 // checks the extension of the uploaded file (stored with the room) or, for
 // other documents, of the document's name (e.g. "main.cpp"), and answers with
-// a `fileType` for programming files only. The client never guesses it.
+// a `fileType` for every kind of file CollabPad accepts. The client never
+// guesses it.
 //
-// The .docx is built here without any library: a Word file is a ZIP archive of
-// a few XML parts. Code files keep every line verbatim in a monospace font;
-// Markdown documents get real Word headings and bold / italic / strikethrough
-// / code formatting from the Markdown the toolbar writes.
+// The .docx and .pdf are built here without any library. A Word file is a ZIP
+// archive of a few XML parts: code files keep every line verbatim in a
+// monospace font; Markdown documents get real Word headings and bold / italic
+// / strikethrough / code formatting from the Markdown the toolbar writes. A
+// PDF holds the text as typed, in a monospace font, wrapped to the page.
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PDF_MIME = 'application/pdf';
 
 const FILE_TYPE = /^[a-z0-9+_-]{1,12}$/;
 const MARKDOWN = new Set(['md', 'markdown', 'mdown', 'mkd']);
+// Prose formats: laid out in Word as ordinary paragraphs, not as code
+const PROSE = new Set(['txt', 'text', 'pdf', 'docx']);
 // Document extensions dropped from the title when naming a download
 const DOC_EXTENSIONS = new Set(['txt', 'text', 'docx', 'doc', 'pdf', ...MARKDOWN]);
 
@@ -44,7 +49,7 @@ export function baseName(title, fileType = '') {
 
 /**
  * The download formats: Word and plain text always, plus the original format
- * when the server identified the upload as a programming file.
+ * whenever the server gave the document a file type.
  */
 export function exportFormats(fileType) {
   const type = cleanType(fileType);
@@ -53,14 +58,17 @@ export function exportFormats(fileType) {
     { id: 'txt', ext: 'txt', label: 'Plain text', hint: '.txt' },
   ];
   if (type) {
-    formats.push({ id: 'original', ext: type, label: `Original format (.${type})`, hint: `Same as the uploaded .${type} file` });
+    formats.push({ id: 'original', ext: type, label: `Original format (.${type})`, hint: `.${type} · the document's own file type` });
   }
   return formats;
 }
 
 /** How the Word export lays out the document. */
 export function docxStyleFor(title, fileType = '') {
-  if (cleanType(fileType)) return { markdown: false, monospace: true };
+  const type = cleanType(fileType);
+  if (MARKDOWN.has(type)) return { markdown: true, monospace: false };
+  if (PROSE.has(type)) return { markdown: false, monospace: false };
+  if (type) return { markdown: false, monospace: true }; // code and data
   const ext = extensionOf(title);
   if (!ext || MARKDOWN.has(ext)) return { markdown: true, monospace: false };
   return { markdown: false, monospace: false };
@@ -76,7 +84,114 @@ export function buildExport(text, formatId, title, fileType = '') {
     };
   }
   const ext = formatId === 'original' ? cleanType(fileType) || 'txt' : 'txt';
+  if (ext === 'docx') return buildExport(text, 'docx', title, fileType);
+  if (ext === 'pdf') {
+    return { blob: new Blob([buildPdf(text)], { type: PDF_MIME }), filename: `${base}.pdf` };
+  }
   return { blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), filename: `${base}.${ext}` };
+}
+
+// -------------------------------------------------------------------- PDF
+
+const PAGE = { width: 595, height: 842, margin: 56 }; // A4 in points
+const FONT_SIZE = 10;
+const LEADING = 13;
+const CHAR_WIDTH = FONT_SIZE * 0.6; // every Courier glyph is 600/1000 em wide
+const COLUMNS = Math.floor((PAGE.width - 2 * PAGE.margin) / CHAR_WIDTH);
+const ROWS = Math.floor((PAGE.height - 2 * PAGE.margin) / LEADING);
+
+// Unicode characters that WinAnsiEncoding (the standard fonts' encoding)
+// places in 0x80-0x9F; Latin-1 (0xA0-0xFF) maps to itself.
+const WIN_ANSI = new Map([
+  [0x20ac, 0x80], [0x201a, 0x82], [0x0192, 0x83], [0x201e, 0x84], [0x2026, 0x85],
+  [0x2020, 0x86], [0x2021, 0x87], [0x02c6, 0x88], [0x2030, 0x89], [0x0160, 0x8a],
+  [0x2039, 0x8b], [0x0152, 0x8c], [0x017d, 0x8e], [0x2018, 0x91], [0x2019, 0x92],
+  [0x201c, 0x93], [0x201d, 0x94], [0x2022, 0x95], [0x2013, 0x96], [0x2014, 0x97],
+  [0x02dc, 0x98], [0x2122, 0x99], [0x0161, 0x9a], [0x203a, 0x9b], [0x0153, 0x9c],
+  [0x017e, 0x9e], [0x0178, 0x9f],
+]);
+
+/** One byte per character; characters the font can't show become "?". */
+function winAnsiBytes(line) {
+  const out = [];
+  for (const ch of line) {
+    const c = ch.codePointAt(0);
+    if ((c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff)) out.push(c);
+    else out.push(WIN_ANSI.get(c) ?? 0x3f);
+  }
+  return out;
+}
+
+/** Split a line into rows of at most COLUMNS characters, preferring spaces. */
+function wrapLine(line) {
+  const chars = Array.from(line.replace(/\t/g, '    '));
+  const rows = [];
+  while (chars.length > COLUMNS) {
+    let cut = chars.lastIndexOf(' ', COLUMNS);
+    if (cut <= 0) cut = COLUMNS;
+    rows.push(chars.splice(0, cut).join(''));
+    if (chars[0] === ' ') chars.shift();
+  }
+  rows.push(chars.join(''));
+  return rows;
+}
+
+/** A PDF string literal: bytes with \\, ( and ) escaped. */
+function pdfString(bytes) {
+  let s = '(';
+  for (const b of bytes) {
+    if (b === 0x5c || b === 0x28 || b === 0x29) s += '\\' + String.fromCharCode(b);
+    else s += String.fromCharCode(b);
+  }
+  return s + ')';
+}
+
+/**
+ * Build a PDF (Uint8Array) of `text`: Courier 10 pt on A4 pages, every line
+ * kept, long lines wrapped. Uses only the standard Courier font, so nothing
+ * is embedded and every PDF reader can show it.
+ */
+export function buildPdf(text) {
+  const rows = String(text).replace(/\r\n?/g, '\n').split('\n').flatMap(wrapLine);
+  const pages = [];
+  for (let i = 0; i < rows.length; i += ROWS) pages.push(rows.slice(i, i + ROWS));
+  if (!pages.length) pages.push(['']);
+
+  // Objects: 1 catalog, 2 page tree, 3 font, then a page and its content per page
+  const objects = [];
+  const kids = pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ');
+  objects.push('<< /Type /Catalog /Pages 2 0 R >>');
+  objects.push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>');
+  pages.forEach((pageRows, i) => {
+    const top = PAGE.height - PAGE.margin - FONT_SIZE;
+    let content = `BT /F1 ${FONT_SIZE} Tf ${LEADING} TL ${PAGE.margin} ${top} Td\n`;
+    pageRows.forEach((row, n) => {
+      content += `${n ? 'T* ' : ''}${pdfString(winAnsiBytes(row))} Tj\n`;
+    });
+    content += 'ET';
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] ` +
+        `/Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`
+    );
+    objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+  });
+
+  // Every string above is one byte per character (0-255), so offsets are lengths
+  let pdf = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
+  const offsets = [];
+  objects.forEach((body, i) => {
+    offsets.push(pdf.length);
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+
+  const bytes = new Uint8Array(pdf.length);
+  for (let i = 0; i < pdf.length; i++) bytes[i] = pdf.charCodeAt(i);
+  return bytes;
 }
 
 // ------------------------------------------------------------------- Word

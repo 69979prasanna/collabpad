@@ -226,8 +226,8 @@ export function DocumentPane({
 
   // ------------------------------------------------------------- Commands
 
-  // "Original format" is offered only when the server identified the upload
-  // as a programming file (fileType, e.g. "java")
+  // "Original format" is offered only when the server gave the document its
+  // own file type (fileType, e.g. "java" or "pdf")
   const formats = useMemo(() => exportFormats(fileType), [fileType]);
 
   const handleDownload = (formatId) => {

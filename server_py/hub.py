@@ -53,7 +53,7 @@ class DocumentRoom:
     doc_id: str
     title: str
     replica: Replica
-    file_type: str = ""  # programming-language extension of an uploaded file
+    file_type: str = ""  # extension of an uploaded file (its original format)
     sessions: Dict[int, Session] = field(default_factory=dict)
     collaborators: Dict[int, CollaboratorInfo] = field(default_factory=dict)
     is_dirty: bool = False
@@ -89,7 +89,7 @@ class DocumentHub:
                               file_type: str = "") -> DocumentRoom:
         """Create a new room whose content is `text` (an uploaded file), written
         by the server replica (site 0) as one chain and saved once. `file_type`
-        is the uploaded file's programming-language extension, if any."""
+        is the uploaded file's extension, if any."""
         units = utf16_units(text)
         chars = []
         after = CharId.root()
@@ -249,10 +249,10 @@ class DocumentHub:
 
     # -- persistence helpers ----------------------------------------------
     def file_type_for(self, doc_id: str, file_name: object) -> str:
-        """The programming-language extension to offer as the document's
-        "original format": an uploaded file's stored type wins; otherwise the
-        server checks the extension of the name the client shows (`file_name`).
-        Returns "" for non-programming names."""
+        """The extension to offer as the document's "original format": an
+        uploaded file's stored type wins; otherwise the server checks the
+        extension of the name the client shows (`file_name`). Returns "" when
+        that name has no accepted extension."""
         room = self.rooms.get(doc_id)
         if room is not None and room.file_type:
             return room.file_type

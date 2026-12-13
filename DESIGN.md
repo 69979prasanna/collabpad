@@ -84,7 +84,7 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
 - **`SiteIdAllocator` (`server_py/site_ids.py`)**:
   - The server assigns each connection its CRDT site id, so two live clients never share one. Ids come from a counter persisted in `<dataDir>/site-ids.state`, start at 1000, and are never reused. A client keeps its requested id only if this server issued it and no other live connection holds it.
 - **`DocumentHub` (`server_py/hub.py`)**:
-  - Maintains `rooms: Dict[str, DocumentRoom]`. Each `DocumentRoom` holds `doc_id`, `title`, `file_type` (the uploaded file's programming-language extension, or empty), a server `Replica(0)`, `sessions`, `collaborators`, `is_dirty`, and a pending `save_handle`.
+  - Maintains `rooms: Dict[str, DocumentRoom]`. Each `DocumentRoom` holds `doc_id`, `title`, `file_type` (the uploaded file's extension, or empty), a server `Replica(0)`, `sessions`, `collaborators`, `is_dirty`, and a pending `save_handle`.
   - `open_room(doc_id, create)`: returns the in-memory room, loads it from the repository, or creates it only when `create` is true.
   - `join(doc_id, session)`: registers the session and collaborator presence, and returns the authoritative snapshot.
   - `leave(doc_id, session_id)`: unregisters the session, broadcasts offline presence to peers, and saves the room immediately if it has unsaved edits.
@@ -107,7 +107,7 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
     }
     ```
   - Parses with a real JSON parser and stays backwards-compatible: missing `"deleted"` defaults to `false`; missing `"pendingDeletions"` defaults to an empty list, so legacy snapshots still load.
-  - Rooms created from an uploaded programming file also carry `"fileType"` (for example `"java"`). It is written only when set, is re-checked against the programming-language list on load, and is room metadata only: the CRDT engines never use it. Clients ask for the original format with a `file_type` message (below) rather than reading it from the snapshot.
+  - Rooms created from an uploaded file also carry `"fileType"` (for example `"java"` or `"pdf"`). It is written only when set, is re-checked against the accepted file types on load, and is room metadata only: the CRDT engines never use it. Clients ask for the original format with a `file_type` message (below) rather than reading it from the snapshot.
 - **`FileRepository` (`server_py/repository.py`)**:
   - `save(snapshot)`:
     1. Writes the complete snapshot JSON into a temporary file `<dataDir>/<docId>.tmp`.
@@ -153,9 +153,9 @@ All WebSocket messages are encoded as UTF-8 JSON text frames. Message types: `jo
 ```
 Add `"create": true` to create the room if it does not exist. `siteId` is only a request; the server may assign a different one (returned in `joined`).
 
-Creating a room from an uploaded file adds `"text"` (the file's text), `"title"` and `"fileName"` (the uploaded file's name). The server checks the file name's extension against the programming-language list in `server_py/file_types.py` (`.java`, `.py`, `.c`, `.cpp`, `.js`, ...). For a programming file it stores the extension with the room as its file type; prose and data files (`.txt`, `.md`, `.csv`, `.pdf`, `.docx`, ...) get none. The client cannot set the file type itself.
+Creating a room from an uploaded file adds `"text"` (the file's text), `"title"` and `"fileName"` (the uploaded file's name). The server checks the file name's extension with `server_py/file_types.py`. Formats CollabPad can't import (images, audio, video, archives, binaries, old Word `.doc`, spreadsheets, slides, fonts) are refused with `"code": "unsupported_file"`. Every other extension is accepted and stored with the room as its file type: PDF (`.pdf`), Word (`.docx`), source code (`.java`, `.py`, `.c`, ...) and text formats (`.txt`, `.md`, `.csv`, `.json`, ...). A file without an extension gets no file type. The client cannot set the file type itself.
 
-After joining, and again after a rename, the client sends `{"type": "file_type", "docId", "fileName"}` with the name it shows for the document. The server replies `{"type": "file_type", "docId", "fileType"}`: the uploaded file's stored type if the room has one, otherwise the type of `fileName`'s extension, or `""` when it is not a programming file. So a document named `main.cpp` offers "Original format (.cpp)" even though it was never uploaded. The client offers that download only when `fileType` is non-empty. Names are per-browser, so this type is answered per request and never stored.
+After joining, and again after a rename, the client sends `{"type": "file_type", "docId", "fileName"}` with the name it shows for the document. The server replies `{"type": "file_type", "docId", "fileType"}`: the uploaded file's stored type if the room has one, otherwise the type of `fileName`'s extension, or `""` when it has no accepted extension (an extension must start with a letter, so "Release v2.0" has none). So a document named `main.cpp` offers "Original format (.cpp)" even though it was never uploaded. The client offers that download only when `fileType` is non-empty: `.pdf` is written as a PDF (Courier, A4, built without a library), `.docx` as a Word file, and every other type as the text with that extension. Names are per-browser, so this type is answered per request and never stored.
 
 #### Insertion Operation:
 ```json
