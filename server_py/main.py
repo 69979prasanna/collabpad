@@ -8,7 +8,7 @@ Usage:
 
 Defaults: port 8080, dataDir data/documents. JSON wire protocol:
 join / joined / op / cursor / presence / sync_req / load / sync / save / saved /
-file_type / error.
+file_type / rooms_status / error.
 `joined` also carries the server-assigned `siteId`. `join` only enters a room
 that exists; `join` with `"create": true` creates it if needed. A create may
 carry `"text"` (an uploaded file, at most MAX_UPLOAD_CHARS UTF-16 units),
@@ -19,7 +19,11 @@ stored with the room; snapshots then carry it as `"fileType"` (e.g. "java").
 `{"type": "file_type", "docId", "fileName"}` asks which original format the
 joined document has; the reply `{"type": "file_type", "docId", "fileType"}`
 gives the uploaded file's stored type or, failing that, the type of
-`fileName`'s extension ("" when it has no accepted extension). A rejected join
+`fileName`'s extension ("" when it has no accepted extension).
+`{"type": "rooms_status", "docIds": [...]}` needs no join (the home screen
+sends it): the reply `{"type": "rooms_status", "rooms": [{"docId", "people":
+[{"siteId", "name", "status"}]}]}` lists who is in each named room right now,
+leaving out empty rooms; at most MAX_STATUS_ROOMS ids are read. A rejected join
 gets `{"type": "error", "code": "invalid_room_id" | "room_not_found" |
 "room_exists" | "invalid_upload" | "unsupported_file" | "upload_too_large", ...}`.
 """
@@ -44,6 +48,7 @@ MAX_FRAME_BYTES = 1024 * 1024  # 1 MiB per WebSocket frame
 _DOC_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_UPLOAD_CHARS = 50_000  # every char is a stored node (~115 bytes on disk, see #4)
 MAX_TITLE_CHARS = 120
+MAX_STATUS_ROOMS = 100  # rooms one rooms_status request may ask about
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _session_ids = itertools.count(1)
 
@@ -108,6 +113,15 @@ class CollabServer:
                     "type": "file_type",
                     "docId": session.doc_id,
                     "fileType": self.hub.file_type_for(session.doc_id, msg.get("fileName")),
+                }))
+        elif mtype == "rooms_status":
+            doc_ids = msg.get("docIds")
+            if isinstance(doc_ids, list):
+                valid = [d for d in doc_ids[:MAX_STATUS_ROOMS]
+                         if isinstance(d, str) and _DOC_ID.match(d)]
+                await session.ws.send(dumps({
+                    "type": "rooms_status",
+                    "rooms": self.hub.rooms_status(valid),
                 }))
         elif mtype == "save":
             if session.doc_id:

@@ -60,6 +60,7 @@ class DocumentRoom:
     save_handle: Optional[asyncio.TimerHandle] = None  # pending debounced save
 
 
+MAX_NAME_CHARS = 60  # longest display name kept from a presence message
 DEFAULT_SAVE_DELAY = 0.5  # seconds; edits within this window share one disk write
 
 
@@ -192,6 +193,12 @@ class DocumentHub:
                 status = msg.get("status")
                 if info is not None and status in ("editing", "idle"):
                     info.status = status
+                # A tab renames itself once the server assigns its site id
+                # ("Engineer-825" -> "Engineer-1001"); keep the current name.
+                name = msg.get("name")
+                if (info is not None and isinstance(name, str) and name.strip()
+                        and len(name) <= MAX_NAME_CHARS and name.isprintable()):
+                    info.name = name.strip()
 
         targets = [s.ws for sid, s in room.sessions.items() if sid != sender_id]
         if targets:
@@ -283,3 +290,19 @@ class DocumentHub:
     def get_collaborators(self, doc_id: str) -> List[CollaboratorInfo]:
         room = self.rooms.get(doc_id)
         return list(room.collaborators.values()) if room else []
+
+    def rooms_status(self, doc_ids: List[str]) -> List[dict]:
+        """Who is in each of the given rooms right now (the home screen's
+        "Live now"). Rooms nobody is in are left out."""
+        status = []
+        for doc_id in dict.fromkeys(doc_ids):
+            people = self.get_collaborators(doc_id)
+            if people:
+                status.append({
+                    "docId": doc_id,
+                    "people": [
+                        {"siteId": p.site_id, "name": p.name, "status": p.status}
+                        for p in people
+                    ],
+                })
+        return status

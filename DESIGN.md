@@ -129,6 +129,12 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
 - **`Editor.jsx` (`client/src/components/Editor.jsx`)**:
   - Monospace text area synchronized with line number gutter scroll.
   - Floating remote cursor banners showing collaborator names and colors.
+- **Home screen (`client/src/components/Dashboard.jsx`)**:
+  - `App.jsx` shows it at `/` and the editor at `/?room=<id>`; opening a room pushes `?room=`, and the brand / "Home" breadcrumb (or Back) returns home.
+  - "Live now" cards for rooms this browser knows that people are in, from `rooms_status` (`client/src/hooks/useRoomsStatus.js`, its own socket that never joins, refreshed every 5 s). With nobody in, it shows the latest rooms instead.
+  - "Recent activity" (people editing now, rooms created or opened here) in the wide column, with "Your account" (this browser's guest name, room counts, theme) on the right. Room list helpers live in `client/src/lib/rooms.js`.
+  - Sidebar sections, kept in the URL as `/?view=all|shared|starred|trash`: All rooms (filter: all / created here / shared), Shared with me (rooms joined from a link or id, i.e. not created on this browser and not a starter room), Starred, and Trash. Trash only hides a room from this browser's lists (`trashed`, `trashedAt`); the room stays on the server, opening it again restores it, and Delete removes it from the browser's list (never the last room).
+  - Search filters rooms by title or id; Join by id, Upload and New room open the editor on that room.
 - **`App.jsx` (`client/src/App.jsx`)**:
   - Computes text diffs on `textarea` changes using common prefix/suffix detection.
   - Deletions: maps deleted characters from end to start to `getIdAt()`, calls `localDelete()`, and dispatches delete ops.
@@ -208,6 +214,11 @@ After joining, and again after a rename, the client sends `{"type": "file_type",
   "status": "editing"
 }
 ```
+
+The server keeps the latest valid `name` (printable, at most 60 characters), so a tab that renames itself after its site id is assigned is listed under its new name.
+
+#### Room Status (home screen):
+`{"type": "rooms_status", "docIds": ["demo", "doc-1a2b3c4d5e6f"]}` needs no join. The reply `{"type": "rooms_status", "rooms": [{"docId": "demo", "people": [{"siteId": 1001, "name": "Engineer-1001", "status": "online"}]}]}` lists who is in each named room right now. Empty, unknown and invalid ids are left out, and at most 100 ids are read. It reveals nothing about rooms whose id the client doesn't already know.
 
 #### Snapshot Request / Explicit Save:
 `{ "type": "sync_req" }` (or `"load"`) asks for the current snapshot of the joined room; `{ "type": "save" }` saves it to disk immediately.
