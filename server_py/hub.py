@@ -37,6 +37,7 @@ class Session:
     doc_id: str = ""
     site_id: int = 0
     name: str = ""
+    room_id: str = ""  # the room whose changes this connection is sent
 
 
 @dataclass
@@ -53,13 +54,14 @@ class DocumentRoom:
     doc_id: str
     title: str
     replica: Replica
-    file_type: str = ""  # programming-language extension of an uploaded file
+    file_type: str = ""  # extension of an uploaded file (its original format)
     sessions: Dict[int, Session] = field(default_factory=dict)
     collaborators: Dict[int, CollaboratorInfo] = field(default_factory=dict)
     is_dirty: bool = False
     save_handle: Optional[asyncio.TimerHandle] = None  # pending debounced save
 
 
+MAX_NAME_CHARS = 60  # longest display name kept from a presence message
 DEFAULT_SAVE_DELAY = 0.5  # seconds; edits within this window share one disk write
 
 
@@ -89,7 +91,7 @@ class DocumentHub:
                               file_type: str = "") -> DocumentRoom:
         """Create a new room whose content is `text` (an uploaded file), written
         by the server replica (site 0) as one chain and saved once. `file_type`
-        is the uploaded file's programming-language extension, if any."""
+        is the uploaded file's extension, if any."""
         units = utf16_units(text)
         chars = []
         after = CharId.root()
@@ -192,6 +194,12 @@ class DocumentHub:
                 status = msg.get("status")
                 if info is not None and status in ("editing", "idle"):
                     info.status = status
+                # A tab renames itself once the server assigns its site id
+                # ("Engineer-825" -> "Engineer-1001"); keep the current name.
+                name = msg.get("name")
+                if (info is not None and isinstance(name, str) and name.strip()
+                        and len(name) <= MAX_NAME_CHARS and name.isprintable()):
+                    info.name = name.strip()
 
         targets = [s.ws for sid, s in room.sessions.items() if sid != sender_id]
         if targets:
@@ -249,10 +257,10 @@ class DocumentHub:
 
     # -- persistence helpers ----------------------------------------------
     def file_type_for(self, doc_id: str, file_name: object) -> str:
-        """The programming-language extension to offer as the document's
-        "original format": an uploaded file's stored type wins; otherwise the
-        server checks the extension of the name the client shows (`file_name`).
-        Returns "" for non-programming names."""
+        """The extension to offer as the document's "original format": an
+        uploaded file's stored type wins; otherwise the server checks the
+        extension of the name the client shows (`file_name`). Returns "" when
+        that name has no accepted extension."""
         room = self.rooms.get(doc_id)
         if room is not None and room.file_type:
             return room.file_type
@@ -283,3 +291,8 @@ class DocumentHub:
     def get_collaborators(self, doc_id: str) -> List[CollaboratorInfo]:
         room = self.rooms.get(doc_id)
         return list(room.collaborators.values()) if room else []
+
+    def document_title(self, doc_id: str) -> str:
+        """The stored title of an existing document ("" if there is none)."""
+        room = self.open_room(doc_id)
+        return room.title if room is not None else ""

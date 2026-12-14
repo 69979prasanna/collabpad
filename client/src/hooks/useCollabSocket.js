@@ -5,7 +5,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 
-const COLLAB_COLORS = [
+export const COLLAB_COLORS = [
   '#6366f1', // Primary accent (Indigo)
   '#38bdf8', // Information (Sky)
   '#10b981', // Success (Emerald)

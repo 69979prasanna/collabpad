@@ -84,11 +84,19 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
 - **`SiteIdAllocator` (`server_py/site_ids.py`)**:
   - The server assigns each connection its CRDT site id, so two live clients never share one. Ids come from a counter persisted in `<dataDir>/site-ids.state`, start at 1000, and are never reused. A client keeps its requested id only if this server issued it and no other live connection holds it.
 - **`DocumentHub` (`server_py/hub.py`)**:
-  - Maintains `rooms: Dict[str, DocumentRoom]`. Each `DocumentRoom` holds `doc_id`, `title`, `file_type` (the uploaded file's programming-language extension, or empty), a server `Replica(0)`, `sessions`, `collaborators`, `is_dirty`, and a pending `save_handle`.
+  - Maintains `rooms: Dict[str, DocumentRoom]`. Each `DocumentRoom` holds `doc_id`, `title`, `file_type` (the uploaded file's extension, or empty), a server `Replica(0)`, `sessions`, `collaborators`, `is_dirty`, and a pending `save_handle`.
   - `open_room(doc_id, create)`: returns the in-memory room, loads it from the repository, or creates it only when `create` is true.
   - `join(doc_id, session)`: registers the session and collaborator presence, and returns the authoritative snapshot.
   - `leave(doc_id, session_id)`: unregisters the session, broadcasts offline presence to peers, and saves the room immediately if it has unsaved edits.
   - `broadcast(doc_id, sender_id, raw, msg)`: relays the message to all other sessions in the room (non-echo fanout). `op` messages are first applied to the server replica; `presence` updates the stored collaborator status.
+
+### 2.2a Rooms (`server_py/rooms.py`)
+
+- A **room** is a named, shareable space holding several documents. Each document is still its own CRDT document (`<docId>.json`, joined with `join` as before); the room only lists its documents and their titles, so everyone in it sees the same documents under the same names. Document titles live in the room, not in each browser.
+- `RoomDirectory` keeps every room in memory and writes `<dataDir>/rooms/<roomId>.json` atomically on each change, plus an index from document id to room.
+- Rooms from before rooms existed: the starter documents (`demo`, `main-cpp`, `architecture-notes`) share the starter room `workspace` ("My workspace"); any other existing document is wrapped in a room of its own, with the document's id, the first time it is opened as a room. Old `?room=<docId>` links therefore keep working.
+- A room holds 0 to 200 documents: a new room starts empty. Removing a document from a room keeps its file on the server.
+- `main.py` remembers which connections have each room open and sends them every change (`room` message).
 
 ### 2.3 Persistence Layer (`server_py/repository.py`, `server_py/snapshot.py`)
 
@@ -107,7 +115,7 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
     }
     ```
   - Parses with a real JSON parser and stays backwards-compatible: missing `"deleted"` defaults to `false`; missing `"pendingDeletions"` defaults to an empty list, so legacy snapshots still load.
-  - Rooms created from an uploaded programming file also carry `"fileType"` (for example `"java"`). It is written only when set, is re-checked against the programming-language list on load, and is room metadata only: the CRDT engines never use it. Clients ask for the original format with a `file_type` message (below) rather than reading it from the snapshot.
+  - Rooms created from an uploaded file also carry `"fileType"` (for example `"java"` or `"pdf"`). It is written only when set, is re-checked against the accepted file types on load, and is room metadata only: the CRDT engines never use it. Clients ask for the original format with a `file_type` message (below) rather than reading it from the snapshot.
 - **`FileRepository` (`server_py/repository.py`)**:
   - `save(snapshot)`:
     1. Writes the complete snapshot JSON into a temporary file `<dataDir>/<docId>.tmp`.
@@ -129,6 +137,16 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
 - **`Editor.jsx` (`client/src/components/Editor.jsx`)**:
   - Monospace text area synchronized with line number gutter scroll.
   - Floating remote cursor banners showing collaborator names and colors.
+- **Rooms in the client**:
+  - `App.jsx` shows the home screen at `/` and a room at `/?room=<roomId>`, with `&doc=<docId>` for any document but the room's first. `RoomView` opens the room with `useRoom` (`client/src/hooks/useRoom.js`, its own socket: `room_open` or `room_create`, then live `room` updates and the room changes) and then shows `EditorApp` for its documents; an unknown room shows "Room not found".
+  - The editor sidebar is the open room: its name (rename in place), its documents, New document / Upload into the room, and joining another room. The share link and room chip carry the room id.
+  - This browser's room list is `collabpad_rooms` in localStorage (`client/src/lib/rooms.js`): id, name, document count and this browser's marks (last opened, starred, trash). The older `collabpad_documents` list is migrated once: starter documents become the starter room, other documents rooms of their own; a room the server named after its id gets this browser's old name the first time it is opened.
+- **Home screen (`client/src/components/Dashboard.jsx`)**:
+  - Opening a room pushes `?room=`, and the brand / "Home" breadcrumb (or Back) returns home. New room opens a dialog (`client/src/components/NewRoomDialog.jsx`) asking for the room's name and id (pre-filled with a random `room-…` id); the room is made on the server first (an id already taken is reported in the dialog), then opened empty, where New document or Upload adds its first document. Files are uploaded only inside a room.
+  - "Live now" cards for rooms this browser knows that people are in, with who is in which document and the document count, from `rooms_status` (`client/src/hooks/useRoomsStatus.js`, its own socket that never joins, refreshed every 5 s). With nobody in, it shows the latest rooms instead.
+  - "Recent activity" (people editing now, rooms created or opened here) in the wide column, with "Your account" (this browser's guest name, room counts, theme) on the right. Room list helpers live in `client/src/lib/rooms.js`.
+  - Sidebar sections, kept in the URL as `/?view=all|shared|starred|trash`: All rooms (filter: all / created here / shared), Shared with me (rooms joined from a link or id, i.e. not created on this browser and not a starter room), Starred, and Trash. Trash only hides a room from this browser's lists (`trashed`, `trashedAt`); the room stays on the server, opening it again restores it, and Delete removes it from the browser's list (never the last room).
+  - Search filters rooms by title or id; Join by id, Upload and New room open the editor on that room.
 - **`App.jsx` (`client/src/App.jsx`)**:
   - Computes text diffs on `textarea` changes using common prefix/suffix detection.
   - Deletions: maps deleted characters from end to start to `getIdAt()`, calls `localDelete()`, and dispatches delete ops.
@@ -153,9 +171,9 @@ All WebSocket messages are encoded as UTF-8 JSON text frames. Message types: `jo
 ```
 Add `"create": true` to create the room if it does not exist. `siteId` is only a request; the server may assign a different one (returned in `joined`).
 
-Creating a room from an uploaded file adds `"text"` (the file's text), `"title"` and `"fileName"` (the uploaded file's name). The server checks the file name's extension against the programming-language list in `server_py/file_types.py` (`.java`, `.py`, `.c`, `.cpp`, `.js`, ...). For a programming file it stores the extension with the room as its file type; prose and data files (`.txt`, `.md`, `.csv`, `.pdf`, `.docx`, ...) get none. The client cannot set the file type itself.
+Creating a room from an uploaded file adds `"text"` (the file's text), `"title"` and `"fileName"` (the uploaded file's name). The server checks the file name's extension with `server_py/file_types.py`. Formats CollabPad can't import (images, audio, video, archives, binaries, old Word `.doc`, spreadsheets, slides, fonts) are refused with `"code": "unsupported_file"`. Every other extension is accepted and stored with the room as its file type: PDF (`.pdf`), Word (`.docx`), source code (`.java`, `.py`, `.c`, ...) and text formats (`.txt`, `.md`, `.csv`, `.json`, ...). A file without an extension gets no file type. The client cannot set the file type itself.
 
-After joining, and again after a rename, the client sends `{"type": "file_type", "docId", "fileName"}` with the name it shows for the document. The server replies `{"type": "file_type", "docId", "fileType"}`: the uploaded file's stored type if the room has one, otherwise the type of `fileName`'s extension, or `""` when it is not a programming file. So a document named `main.cpp` offers "Original format (.cpp)" even though it was never uploaded. The client offers that download only when `fileType` is non-empty. Names are per-browser, so this type is answered per request and never stored.
+After joining, and again after a rename, the client sends `{"type": "file_type", "docId", "fileName"}` with the name it shows for the document. The server replies `{"type": "file_type", "docId", "fileType"}`: the uploaded file's stored type if the room has one, otherwise the type of `fileName`'s extension, or `""` when it has no accepted extension (an extension must start with a letter, so "Release v2.0" has none). So a document named `main.cpp` offers "Original format (.cpp)" even though it was never uploaded. The client offers that download only when `fileType` is non-empty: `.pdf` is written as a PDF (Courier, A4, built without a library), `.docx` as a Word file, and every other type as the text with that extension. Document names come from the room, and this type is answered per request and never stored.
 
 #### Insertion Operation:
 ```json
@@ -208,6 +226,18 @@ After joining, and again after a rename, the client sends `{"type": "file_type",
   "status": "editing"
 }
 ```
+
+The server keeps the latest valid `name` (printable, at most 60 characters), so a tab that renames itself after its site id is assigned is listed under its new name.
+
+#### Rooms:
+None of these needs a `join`; they work on rooms (2.2a), not documents.
+- `{"type": "room_open", "roomId"}` → `{"type": "room", "room": {"roomId", "name", "createdAt", "documents": [{"docId", "title", "createdAt"}]}, "docId"}`. `roomId` may be an old document id; `docId` then names that document (else `""`). The connection is sent every later change to the room.
+- `{"type": "room_create", "roomId", "name"}` makes an empty room. With `"docId"` and `"title"` it also makes a first document (an uploaded file when it carries `"text"` and `"fileName"`, checked as for uploads above). Reply as for `room_open`.
+- On the room this connection has open: `room_add_doc` `{roomId, docId, title[, text, fileName]}` (the sender also gets `{"type": "doc_added", "roomId", "docId"}`), `room_rename` `{roomId, name}`, `room_rename_doc` `{roomId, docId, title}` and `room_remove_doc` `{roomId, docId}`. Each change is sent to everyone with the room open as `{"type": "room", "room"}`.
+- Errors are `{"type": "error", "code", "message", "roomId"}` with `invalid_room_id`, `room_not_found`, `room_exists`, `doc_exists`, `not_in_room`, `doc_not_found`, `room_full`, or an upload code.
+
+#### Room Status (home screen):
+`{"type": "rooms_status", "roomIds": ["workspace", "room-1a2b3c4d5e6f"]}` needs no join. The reply `{"type": "rooms_status", "rooms": [{"roomId": "workspace", "name": "My workspace", "documents": 3, "people": [{"siteId": 1001, "name": "Engineer-1001", "status": "online", "docId": "demo", "docTitle": "Live Collab Demo"}]}]}` gives each known room's name, document count and who is in which of its documents. Unknown and invalid ids are left out, and at most 100 ids are read. It reveals nothing about rooms whose id the client doesn't already know.
 
 #### Snapshot Request / Explicit Save:
 `{ "type": "sync_req" }` (or `"load"`) asks for the current snapshot of the joined room; `{ "type": "save" }` saves it to disk immediately.
