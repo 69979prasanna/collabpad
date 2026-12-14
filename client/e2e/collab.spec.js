@@ -613,3 +613,51 @@ test('a room made in one tab stays listed when another open tab changes the list
   await expect(first.getByRole('complementary', { name: 'Documents' })).toContainText(`New Document ${newId}`);
   await context.close();
 });
+
+test('the home sidebar lists all, shared, starred and trashed rooms', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id); // keeps the room alive
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: 'Rooms' });
+  const table = page.getByRole('table', { name: 'Rooms' });
+  const roomName = `Room #${id}`;
+
+  // Joining someone else's room by id makes it "shared with me"
+  await page.getByLabel('Search rooms or paste a room id').fill(id);
+  await page.getByRole('button', { name: 'Join by id' }).click();
+  await expect(page.getByLabel('Status: Connected')).toBeVisible();
+  await page.getByRole('button', { name: 'Home' }).first().click();
+
+  await nav.getByRole('button', { name: /Shared with me/ }).click();
+  await expect(page).toHaveURL(/\?view=shared$/);
+  await expect(table).toContainText(roomName);
+  await expect(table).toContainText('1 editing');
+
+  // Star it: it shows under Starred and in the sidebar's starred rooms
+  await page.getByRole('button', { name: `Star ${roomName}` }).click();
+  await nav.getByRole('button', { name: /Starred/ }).click();
+  await expect(table).toContainText(roomName);
+  await expect(page.getByRole('complementary', { name: 'Home navigation' })).toContainText(roomName);
+
+  // Trash it: it leaves All rooms and shows in Trash; restoring brings it back
+  await nav.getByRole('button', { name: /All rooms/ }).click();
+  await page.getByRole('button', { name: `Move ${roomName} to trash` }).click();
+  await expect(table).not.toContainText(roomName);
+  await nav.getByRole('button', { name: /Trash/ }).click();
+  await expect(table).toContainText(roomName);
+  await page.getByRole('button', { name: `Restore ${roomName}` }).click();
+  await expect(page.getByText('Trash is empty.')).toBeVisible();
+  await nav.getByRole('button', { name: /All rooms/ }).click();
+  await expect(table).toContainText(roomName);
+
+  // Opening a room from a list goes to the editor; Back returns to the list
+  await page.getByRole('button', { name: new RegExp(roomName) }).first().click();
+  await expect(page.getByLabel('Status: Connected')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'All rooms' })).toBeVisible();
+
+  await context.close();
+  await ann.context.close();
+});

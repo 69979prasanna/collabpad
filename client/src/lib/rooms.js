@@ -121,3 +121,51 @@ export function timeAgo(ts, now = Date.now()) {
   if (d < 7) return `${d} days ago`;
   return new Date(ts).toLocaleDateString();
 }
+
+// ------------------------------------------------- Home screen room lists
+
+const DEFAULT_IDS = new Set(DEFAULT_DOCUMENTS.map((d) => d.id));
+
+/** Rooms not in the trash. */
+export function activeRooms(documents) {
+  return documents.filter((d) => !d.trashed);
+}
+
+/** Rooms made on this browser (new or uploaded). */
+export function createdRooms(documents) {
+  return activeRooms(documents).filter((d) => d.createdAt);
+}
+
+/** Rooms someone else made that this browser joined from a link or room id. */
+export function sharedRooms(documents) {
+  return activeRooms(documents).filter((d) => !d.createdAt && !DEFAULT_IDS.has(d.id));
+}
+
+export function starredRooms(documents) {
+  return activeRooms(documents).filter((d) => d.starred);
+}
+
+/** Rooms in the trash, most recently trashed first. */
+export function trashedRooms(documents) {
+  return documents.filter((d) => d.trashed).sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
+}
+
+/** Apply one change to one room. Rooms only leave the list from the trash,
+ *  and never the last one (an empty list would bring the starter rooms back). */
+export function updateRoom(documents, docId, change, now = Date.now()) {
+  if (change === 'delete') {
+    const target = documents.find((d) => d.id === docId);
+    if (!target || !target.trashed || documents.length <= 1) return documents;
+    return documents.filter((d) => d.id !== docId);
+  }
+  return documents.map((d) => {
+    if (d.id !== docId) return d;
+    if (change === 'star') return { ...d, starred: !d.starred };
+    if (change === 'trash') return { ...d, trashed: true, trashedAt: now, starred: false };
+    if (change === 'restore') {
+      const { trashed, trashedAt, ...rest } = d;
+      return rest;
+    }
+    return d;
+  });
+}

@@ -12,7 +12,7 @@ import { usePersistentPrefs } from './lib/prefs';
 import { EngineBridge } from './engine/engineBridge';
 import { importFile, ImportError } from './lib/fileImport';
 import { applySplices, UndoHistory } from './lib/localEdits';
-import { Dashboard } from './components/Dashboard';
+import { Dashboard, SECTIONS } from './components/Dashboard';
 import { COLLAB_COLORS } from './hooks/useCollabSocket';
 import {
   DEFAULT_DOCUMENTS,
@@ -22,6 +22,7 @@ import {
   readSavedDocuments,
   saveDocuments,
   newRoomId,
+  updateRoom,
 } from './lib/rooms';
 
 const SERVER_URL = import.meta.env.VITE_WS_URL || 'ws://127.0.0.1:8080';
@@ -203,7 +204,8 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
       const now = Date.now();
       let updated;
       if (prev.some((d) => d.id === docId)) {
-        updated = prev.map((d) => (d.id === docId ? { ...d, lastOpened: now } : d));
+        // Opening a room takes it out of the trash
+        updated = updateRoom(prev, docId, 'restore').map((d) => (d.id === docId ? { ...d, lastOpened: now } : d));
       } else {
         const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
         updated = [...prev, { id: docId, title, lastOpened: now, ...(created ? { createdAt: now } : {}) }];
@@ -588,7 +590,7 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
 
       <div className="app-body">
         <Sidebar
-          documents={documents}
+          documents={documents.filter((d) => !d.trashed || d.id === activeDocId)}
           activeDocId={activeDocId}
           onSelectDoc={handleSelectDoc}
           onCreateDoc={handleCreateDoc}
@@ -658,6 +660,16 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
 // Which screen to show: the home screen at "/", the editor at "/?room=<id>".
 const viewFromUrl = () => (getRoomFromUrl() ? 'editor' : 'home');
 
+// Home screen section from "/?view=all" (Home when absent or unknown)
+function sectionFromUrl() {
+  try {
+    const v = new URLSearchParams(window.location.search).get('view');
+    return v && v !== 'home' && Object.hasOwn(SECTIONS, v) ? v : 'home';
+  } catch {
+    return 'home';
+  }
+}
+
 export default function App() {
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [view, setView] = useState(viewFromUrl);
@@ -667,12 +679,55 @@ export default function App() {
   const [homeError, setHomeError] = useState(null);
   const [uploadingName, setUploadingName] = useState(null);
   const [siteId] = useState(getOrCreateSiteId);
+  const [section, setSection] = useState(sectionFromUrl);
+  // This browser's rooms, as the home screen shows them
+  const [homeDocs, setHomeDocs] = useState(loadSavedDocuments);
 
-  // Back / forward between the home screen and a room
+  // Back / forward between the home screen, its sections and a room
   useEffect(() => {
-    const onPop = () => setView(viewFromUrl());
+    const onPop = () => {
+      setView(viewFromUrl());
+      setSection(sectionFromUrl());
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Re-read the list on coming home, and whenever another tab changes it
+  useEffect(() => {
+    if (view === 'home') setHomeDocs(loadSavedDocuments());
+  }, [view]);
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key === STORAGE_KEY || e.key === null) setHomeDocs(loadSavedDocuments());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const showSection = useCallback((next) => {
+    try {
+      const url = new URL(window.location);
+      url.searchParams.delete('room');
+      if (next === 'home') url.searchParams.delete('view');
+      else url.searchParams.set('view', next);
+      window.history.pushState({}, '', url);
+    } catch {
+      // history unavailable: the section still changes
+    }
+    setSection(next);
+  }, []);
+
+  // Star, trash, restore or delete a room in this browser's list
+  const handleRoomChange = useCallback((docId, change) => {
+    const current = loadSavedDocuments();
+    const next = updateRoom(current, docId, change);
+    if (next === current) return;
+    if (!saveDocuments(next)) {
+      setHomeError('Could not update the room list on this browser.');
+      return;
+    }
+    setHomeDocs(next);
   }, []);
 
   const openEditor = useCallback((docId, startWith = null) => {
@@ -685,6 +740,7 @@ export default function App() {
 
   const goHome = useCallback(() => {
     clearRoomFromUrl();
+    setSection(sectionFromUrl());
     setView('home');
   }, []);
 
@@ -725,7 +781,10 @@ export default function App() {
   if (view === 'home') {
     return (
       <Dashboard
-        documents={loadSavedDocuments()}
+        documents={homeDocs}
+        section={section}
+        onSection={showSection}
+        onRoomChange={handleRoomChange}
         serverUrl={SERVER_URL}
         siteId={siteId}
         userName={`Engineer-${siteId}`}

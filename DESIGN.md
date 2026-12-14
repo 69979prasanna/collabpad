@@ -132,7 +132,8 @@ Python 3.11 on a single asyncio event loop, using the `websockets` library (`ser
 - **Home screen (`client/src/components/Dashboard.jsx`)**:
   - `App.jsx` shows it at `/` and the editor at `/?room=<id>`; opening a room pushes `?room=`, and the brand / "Home" breadcrumb (or Back) returns home.
   - "Live now" cards for rooms this browser knows that people are in, from `rooms_status` (`client/src/hooks/useRoomsStatus.js`, its own socket that never joins, refreshed every 5 s). With nobody in, it shows the latest rooms instead.
-  - "Your account" (this browser's guest name, room counts, theme) beside "Recent activity" (people editing now, rooms created or opened here). Room list helpers live in `client/src/lib/rooms.js`.
+  - "Recent activity" (people editing now, rooms created or opened here) in the wide column, with "Your account" (this browser's guest name, room counts, theme) on the right. Room list helpers live in `client/src/lib/rooms.js`.
+  - Sidebar sections, kept in the URL as `/?view=all|shared|starred|trash`: All rooms (filter: all / created here / shared), Shared with me (rooms joined from a link or id, i.e. not created on this browser and not a starter room), Starred, and Trash. Trash only hides a room from this browser's lists (`trashed`, `trashedAt`); the room stays on the server, opening it again restores it, and Delete removes it from the browser's list (never the last room).
   - Search filters rooms by title or id; Join by id, Upload and New room open the editor on that room.
 - **`App.jsx` (`client/src/App.jsx`)**:
   - Computes text diffs on `textarea` changes using common prefix/suffix detection.

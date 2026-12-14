@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { buildActivity, filterRooms, recentRooms, timeAgo } from './rooms';
+import {
+  activeRooms,
+  buildActivity,
+  createdRooms,
+  filterRooms,
+  recentRooms,
+  sharedRooms,
+  starredRooms,
+  timeAgo,
+  trashedRooms,
+  updateRoom,
+} from './rooms';
 
 const NOW = 1_700_000_000_000;
 const MIN = 60_000;
@@ -65,5 +76,41 @@ describe('timeAgo', () => {
     expect(timeAgo(NOW - 24 * 60 * MIN, NOW)).toBe('Yesterday');
     expect(timeAgo(NOW - 3 * 24 * 60 * MIN, NOW)).toBe('3 days ago');
     expect(timeAgo(undefined, NOW)).toBe('Not opened yet');
+  });
+});
+
+describe('home screen room lists', () => {
+  const list = [
+    { id: 'demo', title: 'Live Collab Demo' },
+    { id: 'mine', title: 'Mine', createdAt: 1, starred: true },
+    { id: 'theirs', title: 'Theirs', lastOpened: 5 },
+    { id: 'old', title: 'Old', trashed: true, trashedAt: 9, createdAt: 2 },
+    { id: 'older', title: 'Older', trashed: true, trashedAt: 3 },
+  ];
+
+  it('splits rooms by where they came from, leaving the trash out', () => {
+    expect(activeRooms(list).map((d) => d.id)).toEqual(['demo', 'mine', 'theirs']);
+    expect(createdRooms(list).map((d) => d.id)).toEqual(['mine']);
+    expect(sharedRooms(list).map((d) => d.id)).toEqual(['theirs']);
+    expect(starredRooms(list).map((d) => d.id)).toEqual(['mine']);
+    expect(trashedRooms(list).map((d) => d.id)).toEqual(['old', 'older']);
+  });
+
+  it('stars, trashes and restores a room', () => {
+    let docs = updateRoom(list, 'theirs', 'star');
+    expect(docs.find((d) => d.id === 'theirs').starred).toBe(true);
+    docs = updateRoom(docs, 'theirs', 'trash', 42);
+    expect(docs.find((d) => d.id === 'theirs')).toMatchObject({ trashed: true, trashedAt: 42, starred: false });
+    docs = updateRoom(docs, 'theirs', 'restore');
+    const restored = docs.find((d) => d.id === 'theirs');
+    expect(restored.trashed).toBeUndefined();
+    expect(restored.trashedAt).toBeUndefined();
+  });
+
+  it('deletes only rooms in the trash, and never the last room', () => {
+    expect(updateRoom(list, 'mine', 'delete')).toBe(list);
+    expect(updateRoom(list, 'old', 'delete').map((d) => d.id)).not.toContain('old');
+    const one = [{ id: 'x', title: 'X', trashed: true }];
+    expect(updateRoom(one, 'x', 'delete')).toBe(one);
   });
 });

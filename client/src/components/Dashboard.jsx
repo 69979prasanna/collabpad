@@ -1,17 +1,22 @@
 // client/src/components/Dashboard.jsx
-// Home screen: rooms people are editing right now, this browser's account and
-// recent activity. Opening any room hands over to the editor (App).
+// Home screen. The sidebar switches between Home (rooms people are editing
+// now, recent activity, this browser's account) and room lists: All rooms,
+// Shared with me, Starred and Trash. Opening any room hands over to the
+// editor (App).
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Home,
+  LayoutList,
+  Users,
+  Star,
+  Trash2,
   Search,
   Plus,
   Upload,
   LogIn,
-  Star,
-  Clock,
   ArrowRight,
   FileText,
+  RotateCcw,
   Sun,
   Moon,
   Monitor,
@@ -21,11 +26,60 @@ import { Avatar } from './Primitives';
 import { COLLAB_COLORS } from '../hooks/useCollabSocket';
 import { useRoomsStatus } from '../hooks/useRoomsStatus';
 import { ACCEPTED_HINT } from '../lib/fileImport';
-import { ROOM_ID, buildActivity, filterRooms, recentRooms, timeAgo } from '../lib/rooms';
+import {
+  DEFAULT_DOCUMENTS,
+  ROOM_ID,
+  activeRooms,
+  buildActivity,
+  createdRooms,
+  filterRooms,
+  recentRooms,
+  sharedRooms,
+  starredRooms,
+  timeAgo,
+  trashedRooms,
+} from '../lib/rooms';
 
 const colorFor = (siteId) => COLLAB_COLORS[(siteId || 1) % COLLAB_COLORS.length];
 const CARD_COUNT = 3;
-const NAV_RECENT = 6;
+
+export const SECTIONS = {
+  home: { label: 'Home', icon: Home },
+  all: { label: 'All rooms', icon: LayoutList },
+  shared: { label: 'Shared with me', icon: Users },
+  starred: { label: 'Starred', icon: Star },
+  trash: { label: 'Trash', icon: Trash2 },
+};
+
+const SECTION_HINT = {
+  all: 'Every room on this browser.',
+  shared: 'Rooms someone else made that you joined from an invite link or room id.',
+  starred: 'Rooms you starred, for quick access.',
+  trash: 'Rooms removed from your lists. They stay on the server: restore one, or delete it from this browser.',
+};
+
+const EMPTY = {
+  all: 'No rooms yet. Make one with New room.',
+  created: 'No rooms made on this browser yet.',
+  shared: 'Nothing shared with you yet. Open an invite link or use Join by id.',
+  starred: 'No starred rooms. Use the star on a room to add it here.',
+  trash: 'Trash is empty.',
+};
+
+function originOf(doc) {
+  if (doc.createdAt) return 'Created here';
+  return DEFAULT_DOCUMENTS.some((d) => d.id === doc.id) ? 'Starter' : 'Joined';
+}
+
+function People({ people }) {
+  return (
+    <span className="room-card-people">
+      {people.slice(0, 4).map((p) => (
+        <Avatar key={p.siteId} name={p.name} color={colorFor(p.siteId)} size="sm" ring title={p.name} />
+      ))}
+    </span>
+  );
+}
 
 function RoomCard({ doc, people, now, onOpen }) {
   const editing = people.length;
@@ -46,16 +100,106 @@ function RoomCard({ doc, people, now, onOpen }) {
           : 'Not opened on this browser yet'}
       </p>
       <div className="room-card-foot">
-        <span className="room-card-people">
-          {people.slice(0, 4).map((p) => (
-            <Avatar key={p.siteId} name={p.name} color={colorFor(p.siteId)} size="sm" ring title={p.name} />
-          ))}
-        </span>
+        <People people={people} />
         <span className="room-card-open">
           Open room <ArrowRight size={13} strokeWidth={2} />
         </span>
       </div>
     </button>
+  );
+}
+
+// Table of rooms with star / trash actions (restore / delete in the trash)
+function RoomTable({ rooms, peopleIn, now, inTrash, onOpen, onRoomChange, empty }) {
+  if (rooms.length === 0) return <p className="home-empty room-table-empty">{empty}</p>;
+  return (
+    <div className="room-table" role="table" aria-label="Rooms">
+      <div className="room-table-row room-table-headrow" role="row">
+        <span role="columnheader">Room</span>
+        <span role="columnheader">Status</span>
+        <span role="columnheader">From</span>
+        <span role="columnheader">{inTrash ? 'Removed' : 'Last opened'}</span>
+        <span role="columnheader" className="sr-only">
+          Actions
+        </span>
+      </div>
+      {rooms.map((doc) => {
+        const people = peopleIn.get(doc.id) || [];
+        return (
+          <div className="room-table-row" role="row" key={doc.id}>
+            <span role="cell" className="room-table-room">
+              <button type="button" className="room-table-open" onClick={() => onOpen(doc.id)}>
+                <span className="room-table-icon" aria-hidden="true">
+                  <FileText size={15} strokeWidth={1.75} />
+                </span>
+                <span className="room-table-titles">
+                  <span className="room-table-title">{doc.title}</span>
+                  <span className="room-card-id">{doc.id}</span>
+                </span>
+              </button>
+            </span>
+            <span role="cell">
+              {people.length > 0 ? (
+                <span className="room-table-live">
+                  <People people={people} />
+                  <span className="badge badge-live">{people.length} editing</span>
+                </span>
+              ) : (
+                <span className="room-table-muted">—</span>
+              )}
+            </span>
+            <span role="cell">
+              <span className="badge badge-muted">{originOf(doc)}</span>
+            </span>
+            <span role="cell" className="room-table-muted">
+              {inTrash ? timeAgo(doc.trashedAt, now) : timeAgo(doc.lastOpened, now)}
+            </span>
+            <span role="cell" className="room-table-actions">
+              {inTrash ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => onRoomChange(doc.id, 'restore')}
+                    aria-label={`Restore ${doc.title}`}
+                  >
+                    <RotateCcw size={13} strokeWidth={1.9} /> Restore
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost btn-danger"
+                    onClick={() => onRoomChange(doc.id, 'delete')}
+                    aria-label={`Delete ${doc.title} from this browser`}
+                  >
+                    Delete
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={`icon-btn icon-btn-sm ${doc.starred ? 'is-starred' : ''}`}
+                    onClick={() => onRoomChange(doc.id, 'star')}
+                    aria-pressed={!!doc.starred}
+                    aria-label={doc.starred ? `Unstar ${doc.title}` : `Star ${doc.title}`}
+                  >
+                    <Star size={14} strokeWidth={1.9} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-sm"
+                    onClick={() => onRoomChange(doc.id, 'trash')}
+                    aria-label={`Move ${doc.title} to trash`}
+                  >
+                    <Trash2 size={14} strokeWidth={1.9} />
+                  </button>
+                </>
+              )}
+            </span>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -67,21 +211,26 @@ export function Dashboard({
   userColor,
   themePreference,
   onThemeChange,
+  section = 'home',
+  onSection,
   onOpenRoom,
   onCreateRoom,
   onUploadRoom,
   onJoinRoom,
+  onRoomChange,
   uploadingName = null,
   error = null,
   onDismissError,
 }) {
   const [query, setQuery] = useState('');
   const [joinError, setJoinError] = useState(null);
+  const [allFilter, setAllFilter] = useState('all'); // 'all' | 'created' | 'shared'
   const searchRef = useRef(null);
   const fileRef = useRef(null);
   const now = Date.now();
 
-  const docIds = useMemo(() => documents.map((d) => d.id), [documents]);
+  const active = useMemo(() => activeRooms(documents), [documents]);
+  const docIds = useMemo(() => active.map((d) => d.id), [active]);
   const { rooms: live, online } = useRoomsStatus(serverUrl, docIds);
   const peopleIn = useMemo(() => {
     const map = new Map();
@@ -89,13 +238,23 @@ export function Dashboard({
     return map;
   }, [live]);
 
-  const byId = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents]);
+  const byId = useMemo(() => new Map(active.map((d) => [d.id, d])), [active]);
   const liveDocs = live.filter((r) => byId.has(r.docId)).map((r) => byId.get(r.docId));
-  const cards = liveDocs.length > 0 ? liveDocs : recentRooms(documents, CARD_COUNT);
-  const starred = documents.filter((d) => d.starred);
-  const recent = recentRooms(documents.filter((d) => d.lastOpened), NAV_RECENT);
-  const activity = buildActivity(documents, live, { now, selfSiteId: siteId });
-  const results = query.trim() ? filterRooms(documents, query) : null;
+  const cards = liveDocs.length > 0 ? liveDocs : recentRooms(active, CARD_COUNT);
+  const created = createdRooms(documents);
+  const shared = sharedRooms(documents);
+  const starred = starredRooms(documents);
+  const trash = trashedRooms(documents);
+  const counts = { all: active.length, shared: shared.length, starred: starred.length, trash: trash.length };
+  const activity = buildActivity(active, live, { now, selfSiteId: siteId, limit: 12 });
+  const results = query.trim() ? filterRooms(active, query) : null;
+
+  const lists = {
+    all: { all: recentRooms(active), created: recentRooms(created), shared: recentRooms(shared) }[allFilter],
+    shared: recentRooms(shared),
+    starred: recentRooms(starred),
+    trash,
+  };
 
   const joinTyped = () => {
     const id = query.trim();
@@ -124,14 +283,9 @@ export function Dashboard({
     if (file) onUploadRoom(file);
   };
 
-  const navItem = (doc, icon) => (
-    <li key={doc.id}>
-      <button type="button" className="home-nav-item" onClick={() => onOpenRoom(doc.id)} title={doc.title}>
-        {icon}
-        <span className="home-nav-label">{doc.title}</span>
-      </button>
-    </li>
-  );
+  const title = section === 'home' ? 'Your rooms' : SECTIONS[section].label;
+  const subtitle =
+    section === 'home' ? 'Pick up a document, see who is editing, or start a new room.' : SECTION_HINT[section];
 
   return (
     <div className="home">
@@ -141,24 +295,39 @@ export function Dashboard({
           <span className="brand-name">CollabPad</span>
         </div>
 
-        <nav className="home-nav-main">
-          <button type="button" className="home-nav-item is-active" aria-current="page">
-            <Home size={15} strokeWidth={1.75} />
-            <span className="home-nav-label">Home</span>
-          </button>
+        <nav className="home-nav-main" aria-label="Rooms">
+          {Object.entries(SECTIONS).map(([key, { label, icon: Icon }]) => (
+            <button
+              key={key}
+              type="button"
+              className={`home-nav-item ${section === key ? 'is-active' : ''}`}
+              aria-current={section === key ? 'page' : undefined}
+              onClick={() => onSection(key)}
+            >
+              <Icon size={15} strokeWidth={1.75} />
+              <span className="home-nav-label">{label}</span>
+              {key !== 'home' && counts[key] > 0 && <span className="home-nav-count">{counts[key]}</span>}
+            </button>
+          ))}
         </nav>
 
         {starred.length > 0 && (
           <div className="home-nav-section">
             <h2 className="home-nav-heading">Starred rooms</h2>
-            <ul>{starred.map((d) => navItem(d, <Star size={13} strokeWidth={1.9} className="home-nav-star" />))}</ul>
-          </div>
-        )}
-
-        {recent.length > 0 && (
-          <div className="home-nav-section">
-            <h2 className="home-nav-heading">Recent rooms</h2>
-            <ul>{recent.map((d) => navItem(d, <Clock size={13} strokeWidth={1.9} />))}</ul>
+            <ul>
+              {starred.map((d, i) => (
+                <li key={d.id}>
+                  <button type="button" className="home-nav-item" onClick={() => onOpenRoom(d.id)} title={d.title}>
+                    <span
+                      className="home-nav-dot"
+                      style={{ background: COLLAB_COLORS[i % COLLAB_COLORS.length] }}
+                      aria-hidden="true"
+                    />
+                    <span className="home-nav-label">{d.title}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 
@@ -174,8 +343,8 @@ export function Dashboard({
       <main className="home-main">
         <header className="home-head">
           <div>
-            <h1 className="home-title">Your rooms</h1>
-            <p className="home-subtitle">Pick up a document, see who is editing, or start a new room.</p>
+            <h1 className="home-title">{title}</h1>
+            <p className="home-subtitle">{subtitle}</p>
           </div>
           <div className="home-actions">
             <form className="search home-search" role="search" onSubmit={handleSearchSubmit}>
@@ -257,99 +426,129 @@ export function Dashboard({
           </section>
         )}
 
-        <section className="home-section" aria-labelledby="home-live">
-          <h2 className="home-section-title" id="home-live">
-            {liveDocs.length > 0 ? (
-              <>
-                <span className="live-dot" aria-hidden="true" /> Live now
-                <span className="home-section-hint">Rooms with people editing right now</span>
-              </>
-            ) : (
-              <>
-                Jump back in
-                <span className="home-section-hint">
-                  {online ? 'No one is editing right now. Your latest rooms:' : 'Connecting to the server…'}
-                </span>
-              </>
-            )}
-          </h2>
-          <div className="room-cards">
-            {cards.map((doc) => (
-              <RoomCard key={doc.id} doc={doc} people={peopleIn.get(doc.id) || []} now={now} onOpen={onOpenRoom} />
-            ))}
-          </div>
-        </section>
+        {section === 'home' ? (
+          <>
+            <section className="home-section" aria-labelledby="home-live">
+              <h2 className="home-section-title" id="home-live">
+                {liveDocs.length > 0 ? (
+                  <>
+                    <span className="live-dot" aria-hidden="true" /> Live now
+                    <span className="home-section-hint">Rooms with people editing right now</span>
+                  </>
+                ) : (
+                  <>
+                    Jump back in
+                    <span className="home-section-hint">
+                      {online ? 'No one is editing right now. Your latest rooms:' : 'Connecting to the server…'}
+                    </span>
+                  </>
+                )}
+              </h2>
+              <div className="room-cards">
+                {cards.map((doc) => (
+                  <RoomCard key={doc.id} doc={doc} people={peopleIn.get(doc.id) || []} now={now} onOpen={onOpenRoom} />
+                ))}
+              </div>
+            </section>
 
-        <div className="home-row">
-          <section className="panel-card" aria-labelledby="home-account">
-            <h2 className="panel-card-title" id="home-account">Your account</h2>
-            <div className="account-who">
-              <Avatar name={userName} color={userColor} size="lg" />
-              <div>
-                <div className="account-name">{userName}</div>
-                <div className="account-sub">Guest on this browser · sign-in comes later</div>
-              </div>
+            <div className="home-row">
+              <section className="panel-card" aria-labelledby="home-activity">
+                <h2 className="panel-card-title" id="home-activity">Recent activity</h2>
+                {activity.length === 0 ? (
+                  <p className="home-empty">Rooms you open or create show up here.</p>
+                ) : (
+                  <ul className="activity-list">
+                    {activity.map((item) => (
+                      <li key={item.key} className="activity-item">
+                        <Avatar
+                          name={item.who === 'You' ? userName : item.who}
+                          color={item.who === 'You' ? userColor : colorFor(item.siteId)}
+                          size="sm"
+                        />
+                        <span className="activity-text">
+                          <strong>{item.who}</strong> {item.verb}{' '}
+                          <button type="button" className="link-btn" onClick={() => onOpenRoom(item.docId)}>
+                            {item.title}
+                          </button>
+                        </span>
+                        <span className="activity-id">{item.docId}</span>
+                        <span className={`activity-time ${item.live ? 'is-live' : ''}`}>
+                          {item.live ? 'now' : timeAgo(item.at, now)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="panel-card" aria-labelledby="home-account">
+                <h2 className="panel-card-title" id="home-account">Your account</h2>
+                <div className="account-who">
+                  <Avatar name={userName} color={userColor} size="lg" />
+                  <div>
+                    <div className="account-name">{userName}</div>
+                    <div className="account-sub">Guest on this browser · sign-in comes later</div>
+                  </div>
+                </div>
+                <div className="account-stats">
+                  <button type="button" className="account-stat" onClick={() => onSection('all')}>
+                    <span className="account-stat-label">Rooms you made</span>
+                    <span className="account-stat-value">{created.length}</span>
+                  </button>
+                  <button type="button" className="account-stat" onClick={() => onSection('shared')}>
+                    <span className="account-stat-label">Shared with you</span>
+                    <span className="account-stat-value">{shared.length}</span>
+                  </button>
+                </div>
+                <div className="account-row">
+                  <span>Theme</span>
+                  <div className="segmented" role="group" aria-label="Theme">
+                    {[
+                      ['light', 'Light', Sun],
+                      ['dark', 'Dark', Moon],
+                      ['system', 'System', Monitor],
+                    ].map(([value, label, Icon]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={themePreference === value}
+                        onClick={() => onThemeChange(value)}
+                      >
+                        <Icon size={13} strokeWidth={1.9} />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
             </div>
-            <div className="account-stats">
-              <div className="account-stat">
-                <span className="account-stat-label">Rooms on this browser</span>
-                <span className="account-stat-value">{documents.length}</span>
-              </div>
-              <div className="account-stat">
-                <span className="account-stat-label">Starred</span>
-                <span className="account-stat-value">{starred.length}</span>
-              </div>
-            </div>
-            <div className="account-row">
-              <span>Theme</span>
-              <div className="segmented" role="group" aria-label="Theme">
+          </>
+        ) : (
+          <section className="home-section" aria-label={SECTIONS[section].label}>
+            {section === 'all' && (
+              <div className="segmented home-filter" role="group" aria-label="Show">
                 {[
-                  ['light', 'Light', Sun],
-                  ['dark', 'Dark', Moon],
-                  ['system', 'System', Monitor],
-                ].map(([value, label, Icon]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={themePreference === value}
-                    onClick={() => onThemeChange(value)}
-                  >
-                    <Icon size={13} strokeWidth={1.9} />
+                  ['all', 'All'],
+                  ['created', 'Created here'],
+                  ['shared', 'Shared with me'],
+                ].map(([value, label]) => (
+                  <button key={value} type="button" aria-pressed={allFilter === value} onClick={() => setAllFilter(value)}>
                     {label}
                   </button>
                 ))}
               </div>
-            </div>
-          </section>
-
-          <section className="panel-card" aria-labelledby="home-activity">
-            <h2 className="panel-card-title" id="home-activity">Recent activity</h2>
-            {activity.length === 0 ? (
-              <p className="home-empty">Rooms you open or create show up here.</p>
-            ) : (
-              <ul className="activity-list">
-                {activity.map((item) => (
-                  <li key={item.key} className="activity-item">
-                    <Avatar
-                      name={item.who === 'You' ? userName : item.who}
-                      color={item.who === 'You' ? userColor : colorFor(item.siteId)}
-                      size="sm"
-                    />
-                    <div className="activity-text">
-                      <span>
-                        <strong>{item.who}</strong> {item.verb}{' '}
-                        <button type="button" className="link-btn" onClick={() => onOpenRoom(item.docId)}>
-                          {item.title}
-                        </button>
-                      </span>
-                      <span className="activity-time">{item.live ? 'now' : timeAgo(item.at, now)}</span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
             )}
+            <RoomTable
+              rooms={lists[section]}
+              peopleIn={peopleIn}
+              now={now}
+              inTrash={section === 'trash'}
+              onOpen={onOpenRoom}
+              onRoomChange={onRoomChange}
+              empty={EMPTY[section === 'all' ? allFilter : section]}
+            />
           </section>
-        </div>
+        )}
       </main>
     </div>
   );
