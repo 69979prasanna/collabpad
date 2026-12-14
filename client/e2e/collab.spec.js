@@ -558,3 +558,58 @@ test('the server checks the document name: main.py offers .py until renamed to p
   await expect(ann.page.getByRole('menuitem')).toHaveText([/Word document/, /Plain text/]);
   await ann.context.close();
 });
+
+test('the home screen shows who is editing and opens a room in the editor', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const ann = await openUser(browser, id);
+  const annName = `Engineer-${await siteIdOf(ann.page)}`;
+  const bob = await openUser(browser, id);
+
+  // Bob goes home: he leaves the room, Ann is still in it
+  await bob.page.getByRole('button', { name: 'Home' }).first().click();
+  await expect(bob.page).toHaveURL(/\/$/);
+  await expect(bob.page.getByRole('heading', { name: 'Your rooms' })).toBeVisible();
+  const card = bob.page.getByRole('button', { name: `Open Room #${id}` });
+  await expect(card).toContainText('1 editing');
+  await expect(card).toContainText(annName);
+  const activity = bob.page.getByRole('region', { name: 'Recent activity' });
+  await expect(activity).toContainText(`${annName} is editing Room #${id}`);
+  await expect(bob.page.getByRole('region', { name: 'Your account' })).toBeVisible();
+
+  // Clicking the room opens the editor on it; Back returns home
+  await card.click();
+  await expect(bob.page).toHaveURL(new RegExp(`\\?room=${id}$`));
+  await expect(bob.page.getByLabel('Status: Connected')).toBeVisible();
+  await bob.page.goBack();
+  await expect(bob.page.getByRole('heading', { name: 'Your rooms' })).toBeVisible();
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
+test('a room made in one tab stays listed when another open tab changes the list', async ({ browser }, testInfo) => {
+  const id = await room(testInfo);
+  const context = await browser.newContext(); // one browser: tabs share the room list
+  const first = await context.newPage();
+  await first.goto(`/?room=${id}`);
+  await expect(first.getByLabel('Status: Connected')).toBeVisible();
+
+  // A second tab creates a room from the home screen
+  const second = await context.newPage();
+  await second.goto('/');
+  await second.getByRole('button', { name: 'New room' }).click();
+  await expect(second).toHaveURL(/\?room=doc-/);
+  const newId = new URL(second.url()).searchParams.get('room');
+
+  // The first tab, opened before that room existed, renames its own room
+  const title = first.getByLabel('Document title (large)');
+  await title.fill('Renamed in tab one');
+  await title.press('Enter');
+
+  const stored = await first.evaluate(() => JSON.parse(localStorage.getItem('collabpad_documents')));
+  expect(stored.map((d) => d.id)).toEqual(expect.arrayContaining([id, newId]));
+  expect(stored.find((d) => d.id === id).title).toBe('Renamed in tab one');
+  // ...and its own sidebar lists the new room too
+  await expect(first.getByRole('complementary', { name: 'Documents' })).toContainText(`New Document ${newId}`);
+  await context.close();
+});

@@ -23,6 +23,7 @@ const STATUS = {
 const THEME_ICON = { light: Sun, dark: Moon, system: Monitor };
 
 export function TopBar({
+  onHome,
   docTitle,
   onRenameDoc,
   connectionStatus,
@@ -62,13 +63,15 @@ export function TopBar({
           <PanelLeft size={17} strokeWidth={1.75} />
         </button>
 
-        <div className="brand">
+        <button type="button" className="brand brand-link" onClick={onHome} aria-label="Home" data-tip="Home · all rooms">
           <img className="brand-mark" src="/logo-64.png" alt="" width="22" height="22" />
           <span className="brand-name">CollabPad</span>
-        </div>
+        </button>
 
         <nav className="breadcrumb" aria-label="Breadcrumb">
-          <span className="breadcrumb-workspace">Workspace</span>
+          <button type="button" className="breadcrumb-workspace breadcrumb-link" onClick={onHome}>
+            Home
+          </button>
           <ChevronRight size={14} className="breadcrumb-sep" aria-hidden="true" />
           <TitleInput className="breadcrumb-title" value={docTitle} onCommit={onRenameDoc} />
         </nav>
