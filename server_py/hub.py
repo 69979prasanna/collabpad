@@ -37,6 +37,7 @@ class Session:
     doc_id: str = ""
     site_id: int = 0
     name: str = ""
+    room_id: str = ""  # the room whose changes this connection is sent
 
 
 @dataclass
@@ -291,18 +292,7 @@ class DocumentHub:
         room = self.rooms.get(doc_id)
         return list(room.collaborators.values()) if room else []
 
-    def rooms_status(self, doc_ids: List[str]) -> List[dict]:
-        """Who is in each of the given rooms right now (the home screen's
-        "Live now"). Rooms nobody is in are left out."""
-        status = []
-        for doc_id in dict.fromkeys(doc_ids):
-            people = self.get_collaborators(doc_id)
-            if people:
-                status.append({
-                    "docId": doc_id,
-                    "people": [
-                        {"siteId": p.site_id, "name": p.name, "status": p.status}
-                        for p in people
-                    ],
-                })
-        return status
+    def document_title(self, doc_id: str) -> str:
+        """The stored title of an existing document ("" if there is none)."""
+        room = self.open_room(doc_id)
+        return room.title if room is not None else ""

@@ -1,27 +1,27 @@
 // client/src/App.jsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X } from 'lucide-react';
+import { X, FilePlus2, Upload, Loader2 } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { CollaboratorsPanel } from './components/CollaboratorsPanel';
 import { DocumentPane } from './components/DocumentPane';
 import { ShareModal, inviteUrlFor } from './components/ShareModal';
-import { useCollabSocket } from './hooks/useCollabSocket';
+import { useCollabSocket, COLLAB_COLORS } from './hooks/useCollabSocket';
+import { useRoom, createRoom } from './hooks/useRoom';
 import { useTheme } from './lib/theme';
 import { usePersistentPrefs } from './lib/prefs';
 import { EngineBridge } from './engine/engineBridge';
-import { importFile, ImportError } from './lib/fileImport';
+import { importFile, ImportError, ACCEPTED_HINT } from './lib/fileImport';
 import { applySplices, UndoHistory } from './lib/localEdits';
 import { Dashboard, SECTIONS } from './components/Dashboard';
-import { COLLAB_COLORS } from './hooks/useCollabSocket';
 import {
-  DEFAULT_DOCUMENTS,
   ROOM_ID,
   STORAGE_KEY,
-  loadSavedDocuments,
-  readSavedDocuments,
-  saveDocuments,
-  newRoomId,
+  loadSavedRooms,
+  saveRooms,
+  rememberRoom,
+  legacyNames,
+  newDocId,
   updateRoom,
 } from './lib/rooms';
 
@@ -37,35 +37,29 @@ function getOrCreateSiteId() {
   return newId;
 }
 
-const DEFAULT_ROOM = 'demo';
-
-function getRoomFromUrl() {
+// Where the app is, from the URL: the home screen at "/" (a section with
+// "?view="), or a room at "?room=<roomId>" showing "&doc=<docId>" (the room's
+// first document when absent). An old "?room=<docId>" link still works: the
+// server opens the room holding that document.
+function readRoute() {
   try {
-    const room = new URLSearchParams(window.location.search).get('room');
-    return room && room.trim() ? room.trim() : null;
+    const params = new URLSearchParams(window.location.search);
+    const room = (params.get('room') || '').trim();
+    const doc = (params.get('doc') || '').trim();
+    return { roomId: room || null, docId: doc && ROOM_ID.test(doc) ? doc : null };
   } catch (e) {
-    return null;
+    return { roomId: null, docId: null };
   }
 }
 
-function getInitialRoom() {
-  const room = getRoomFromUrl();
-  return room && ROOM_ID.test(room) ? room : DEFAULT_ROOM;
-}
-
-function setRoomInUrl(docId) {
+function writeUrl(change, replace = false) {
   try {
     const url = new URL(window.location);
-    url.searchParams.set('room', docId);
-    window.history.pushState({}, '', url);
-  } catch (e) {}
-}
-
-function clearRoomFromUrl() {
-  try {
-    const url = new URL(window.location);
-    url.searchParams.delete('room');
-    window.history.pushState({}, '', url);
+    for (const [key, value] of Object.entries(change)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    if (url.href !== window.location.href) window.history[replace ? 'replaceState' : 'pushState']({}, '', url);
   } catch (e) {}
 }
 
@@ -92,49 +86,86 @@ async function copyText(value) {
   }
 }
 
-// The editor for one room at a time. `start` is what the home screen asked
-// for when it opened the editor: { kind: 'create', id } for a new empty room,
-// or { kind: 'upload', id, text, title } for a room made from a file.
-function EditorApp({ onHome, start, themePreference, setThemePreference }) {
+// What anyone in a room can do whether or not it has documents yet: add a
+// blank document, upload a file into it, rename it, or go to another room.
+function useRoomActions({ roomApi, setRoomError, onOpenRoom }) {
+  const [uploadingName, setUploadingName] = useState(null);
+
+  const handleCreateDoc = useCallback(() => {
+    setRoomError(null);
+    roomApi.addDoc({ docId: newDocId(), title: 'Untitled' });
+  }, [roomApi, setRoomError]);
+
+  // Read the file's text in the browser; the server checks it and adds it
+  const handleUploadDoc = useCallback(
+    async (file) => {
+      setRoomError(null);
+      setUploadingName(file.name);
+      try {
+        const { text, title, fileName } = await importFile(file);
+        roomApi.addDoc({ docId: newDocId(), title, text, fileName });
+      } catch (err) {
+        setRoomError(err instanceof ImportError ? err.message : `"${file.name}" could not be imported.`);
+        if (!(err instanceof ImportError)) console.error('[Upload]', err);
+      } finally {
+        setUploadingName(null);
+      }
+    },
+    [roomApi, setRoomError]
+  );
+
+  const handleRenameRoom = useCallback(
+    (name) => {
+      const trimmed = (name || '').trim();
+      if (trimmed) roomApi.renameRoom(trimmed);
+    },
+    [roomApi]
+  );
+
+  const handleJoinRoom = useCallback(
+    (roomId) => {
+      const cleanId = (roomId || '').trim();
+      if (!cleanId) return;
+      if (!ROOM_ID.test(cleanId)) {
+        setRoomError(`"${cleanId}" is not a valid room id. Use 1-64 letters, digits, "-" or "_".`);
+        return;
+      }
+      setRoomError(null);
+      onOpenRoom(cleanId);
+    },
+    [onOpenRoom, setRoomError]
+  );
+
+  return { uploadingName, handleCreateDoc, handleUploadDoc, handleRenameRoom, handleJoinRoom };
+}
+
+// The editor for one open room: its documents in the sidebar, one of them in
+// the editor. `room` is the room as the server last sent it; `roomApi` changes it.
+function EditorApp({
+  room,
+  roomApi,
+  initialDocId,
+  addedDoc,
+  roomError,
+  setRoomError,
+  onHome,
+  onOpenRoom,
+  themePreference,
+  setThemePreference,
+}) {
   const [siteId, setSiteId] = useState(getOrCreateSiteId);
   const userName = `Engineer-${siteId}`;
   const siteIdRef = useRef(siteId);
   siteIdRef.current = siteId;
-  const [activeDocId, setActiveDocId] = useState(getInitialRoom);
-  const [persistenceError, setPersistenceError] = useState(null);
-  const [roomError, setRoomError] = useState(() => {
-    const requested = getRoomFromUrl();
-    return requested && !ROOM_ID.test(requested)
-      ? `"${requested}" is not a valid room id, so you are in "${DEFAULT_ROOM}" instead.`
-      : null;
+  const documents = room.documents.map((d) => ({ id: d.docId, title: d.title }));
+  const [activeDocId, setActiveDocId] = useState(() =>
+    documents.some((d) => d.id === initialDocId) ? initialDocId : documents[0].id
+  );
+  const { uploadingName, handleCreateDoc, handleUploadDoc, handleRenameRoom, handleJoinRoom } = useRoomActions({
+    roomApi,
+    setRoomError,
+    onOpenRoom,
   });
-  // Rooms this tab may create on join: ones it just made, and the built-in
-  // starter rooms. Every other room must already exist on the server (#44).
-  const roomsToCreateRef = useRef(
-    new Set([...DEFAULT_DOCUMENTS.map((d) => d.id), ...(start ? [start.id] : [])])
-  );
-  // Last room the server confirmed, to fall back to when a join is refused.
-  const lastJoinedRef = useRef(null);
-  // Uploaded files waiting to become rooms: docId -> { text, title }.
-  const uploadsRef = useRef(
-    new Map(start && start.kind === 'upload' ? [[start.id, { text: start.text, title: start.title }]] : [])
-  );
-  const [uploadingName, setUploadingName] = useState(null);
-
-  const [documents, setDocuments] = useState(loadSavedDocuments);
-  // The room list is shared by every tab of this browser. Each change starts
-  // from the stored list (another tab may have added a room since this one
-  // read it), and changes made in other tabs are picked up as they happen.
-  const documentsRef = useRef(documents);
-  documentsRef.current = documents;
-  const latestDocuments = useCallback(() => readSavedDocuments() || documentsRef.current, []);
-  useEffect(() => {
-    const onStorage = (e) => {
-      if (e.key === STORAGE_KEY || e.key === null) setDocuments(loadSavedDocuments());
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [text, setText] = useState('');
   // Programming-language type of an uploaded file, as decided by the server
@@ -192,48 +223,37 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [toggleLeft, toggleRight, drawer]);
 
-  // Track a room in the documents list once the server has let us in
-  const handleJoined = useCallback((docId, serverTitle) => {
+  // A document someone removed from the room: show the first one instead
+  const firstDocId = documents[0].id;
+  const activeInRoom = documents.some((d) => d.id === activeDocId);
+  useEffect(() => {
+    if (!activeInRoom) setActiveDocId(firstDocId);
+  }, [activeInRoom, firstDocId]);
+
+  // A document this tab just added (new or uploaded) opens straight away
+  useEffect(() => {
+    if (addedDoc) setActiveDocId(addedDoc.docId);
+  }, [addedDoc]);
+
+  // Keep the shown document in the URL (left out for the room's first one)
+  useEffect(() => {
+    writeUrl({ room: room.roomId, doc: activeDocId === firstDocId ? null : activeDocId }, true);
+  }, [room.roomId, activeDocId, firstDocId]);
+
+  const lastJoinedRef = useRef(null);
+  const handleJoined = useCallback((docId) => {
     lastJoinedRef.current = docId;
-    // A room this tab asked the server to create (new or uploaded), not one it joined
-    const created = roomsToCreateRef.current.has(docId);
-    roomsToCreateRef.current.delete(docId);
-    uploadsRef.current.delete(docId);
-    setDocuments((current) => {
-      const prev = readSavedDocuments() || current;
-      const now = Date.now();
-      let updated;
-      if (prev.some((d) => d.id === docId)) {
-        // Opening a room takes it out of the trash
-        updated = updateRoom(prev, docId, 'restore').map((d) => (d.id === docId ? { ...d, lastOpened: now } : d));
-      } else {
-        const title = serverTitle && serverTitle !== docId ? serverTitle : `Room #${docId}`;
-        updated = [...prev, { id: docId, title, lastOpened: now, ...(created ? { createdAt: now } : {}) }];
-      }
-      saveDocuments(updated);
-      return updated;
-    });
   }, []);
 
-  // The server refused the join: say why and go back to the last good room
-  const handleJoinError = useCallback((err) => {
-    const failedId = err.docId || activeDocId;
-    roomsToCreateRef.current.delete(failedId);
-    uploadsRef.current.delete(failedId);
-    setRoomError(
-      err.code === 'room_not_found'
-        ? `Room "${failedId}" was not found. Check the id or ask for a new invite link.`
-        : err.message || 'Could not join that room.'
-    );
-    const fallback = lastJoinedRef.current && lastJoinedRef.current !== failedId
-      ? lastJoinedRef.current
-      : DEFAULT_ROOM;
-    if (fallback === DEFAULT_ROOM) roomsToCreateRef.current.add(DEFAULT_ROOM);
-    if (fallback !== failedId) {
-      setActiveDocId(fallback);
-      setRoomInUrl(fallback);
-    }
-  }, [activeDocId]);
+  // The server refused to join a document of this room (e.g. its file is gone)
+  const handleJoinError = useCallback(
+    (err) => {
+      setRoomError(err.message || 'Could not open that document.');
+      const fallback = lastJoinedRef.current && lastJoinedRef.current !== err.docId ? lastJoinedRef.current : null;
+      if (fallback) setActiveDocId(fallback);
+    },
+    [setRoomError]
+  );
 
   // Reference to current CRDT engine
   const engineRef = useRef(null);
@@ -285,24 +305,8 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
       setText(newText);
       setPendingCount(engineRef.current.pendingOps ? engineRef.current.pendingOps.length : 0);
       isRemoteUpdatingRef.current = false;
-
-      // Synchronize snapshot title if authoritatively provided by server
-      if (snapshot.title && snapshot.title.trim() && snapshot.title !== activeDocId) {
-        setDocuments((current) => {
-          const prev = readSavedDocuments() || current;
-          const currentDoc = prev.find((d) => d.id === activeDocId);
-          if (currentDoc && (currentDoc.title === activeDocId || !currentDoc.title.trim())) {
-            const updated = prev.map((d) =>
-              d.id === activeDocId ? { ...d, title: snapshot.title } : d
-            );
-            saveDocuments(updated);
-            return updated;
-          }
-          return prev;
-        });
-      }
     },
-    [activeDocId]
+    []
   );
 
   // WebSocket hook
@@ -324,8 +328,6 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
     onRemoteOp: handleRemoteOp,
     onSync: handleSync,
     onSiteIdAssigned: handleSiteIdAssigned,
-    createRoom: roomsToCreateRef.current.has(activeDocId),
-    createWith: uploadsRef.current.get(activeDocId) || null,
     onJoined: handleJoined,
     onJoinError: handleJoinError,
     // The server decides the original format from this name's extension
@@ -419,125 +421,27 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
   const handleRedo = useCallback(() => runHistory('redo'), [runHistory]);
   const handleHistoryBoundary = useCallback(() => historyRef.current.breakGroup(), []);
 
-  // Active doc title
-  const activeDoc = documents.find((d) => d.id === activeDocId) || {
-    id: activeDocId,
-    title: activeDocId,
-  };
+  const activeDoc = documents.find((d) => d.id === activeDocId) || documents[0];
 
-  // Replace the stored document list; on a storage failure keep the old one.
-  const commitDocuments = useCallback((nextDocs, failMessage) => {
-    if (!saveDocuments(nextDocs)) {
-      setPersistenceError(failMessage);
-      return false;
-    }
-    setPersistenceError(null);
-    setDocuments(nextDocs);
-    return true;
-  }, []);
-
+  // Changes to the room go to the server, which sends everyone the new room
   const handleRenameDoc = useCallback(
     (docId, newTitle) => {
       const trimmed = (newTitle || '').trim();
-      if (!trimmed) return;
-      const docs = latestDocuments();
-      const exists = docs.some((d) => d.id === docId);
-      const nextDocs = exists
-        ? docs.map((d) => (d.id === docId ? { ...d, title: trimmed } : d))
-        : [...docs, { id: docId, title: trimmed }];
-      commitDocuments(nextDocs, 'Failed to persist document rename to storage.');
+      if (trimmed) roomApi.renameDoc(docId, trimmed);
     },
-    [latestDocuments, commitDocuments]
+    [roomApi]
   );
-
   const handleUpdateTitle = useCallback(
     (newTitle) => handleRenameDoc(activeDocId, newTitle),
     [handleRenameDoc, activeDocId]
   );
+  // Take a document  // Take a document out of the room (its file is kept on the server)
+  const handleRemoveDoc = useCallback((docId) => roomApi.removeDoc(docId), [roomApi]);
 
-  const handleToggleStar = useCallback(
-    (docId) => {
-      const nextDocs = latestDocuments().map((d) => (d.id === docId ? { ...d, starred: !d.starred } : d));
-      commitDocuments(nextDocs, 'Failed to save favorites to storage.');
-    },
-    [latestDocuments, commitDocuments]
-  );
+  const handleCopyLink = useCallback((docId) => copyText(inviteUrlFor(room.roomId, docId)), [room.roomId]);
+  const handleCopyId = useCallback((id) => copyText(id || room.roomId), [room.roomId]);
 
-  // Remove a document from this device's list. The room stays on the server
-  // and can be opened again from its link or ID.
-  const handleRemoveDoc = useCallback(
-    (docId) => {
-      const nextDocs = latestDocuments().filter((d) => d.id !== docId);
-      if (nextDocs.length === 0) return;
-      if (!commitDocuments(nextDocs, 'Failed to update the document list in storage.')) return;
-      if (docId === activeDocId) {
-        setActiveDocId(nextDocs[0].id);
-        setRoomInUrl(nextDocs[0].id);
-      }
-    },
-    [latestDocuments, activeDocId, commitDocuments]
-  );
-
-  const handleCopyLink = useCallback((docId) => copyText(inviteUrlFor(docId)), []);
-  const handleCopyId = useCallback((docId) => copyText(docId), []);
-
-  const handleSelectDoc = useCallback((docId) => {
-    setActiveDocId(docId);
-    setRoomInUrl(docId);
-  }, []);
-
-  const handleCreateDoc = useCallback(() => {
-    const newId = newRoomId();
-    const newTitle = `New Document ${newId}`;
-    const newDoc = { id: newId, title: newTitle, createdAt: Date.now() };
-    const nextDocs = [...latestDocuments(), newDoc];
-
-    const ok = saveDocuments(nextDocs);
-    if (!ok) {
-      setPersistenceError('Failed to persist newly created document to storage.');
-      return;
-    }
-    setPersistenceError(null);
-    setRoomError(null);
-    setDocuments(nextDocs);
-    roomsToCreateRef.current.add(newId);
-    setActiveDocId(newId);
-    setRoomInUrl(newId);
-  }, [latestDocuments]);
-
-  // Upload a file as a new document: read its text in the browser, then ask
-  // the server to create a room holding it (one message, saved once).
-  const handleUploadDoc = useCallback(async (file) => {
-    setRoomError(null);
-    setUploadingName(file.name);
-    try {
-      const { text, title } = await importFile(file);
-      const newId = newRoomId();
-      uploadsRef.current.set(newId, { text, title });
-      roomsToCreateRef.current.add(newId);
-      setActiveDocId(newId);
-      setRoomInUrl(newId);
-    } catch (err) {
-      setRoomError(err instanceof ImportError ? err.message : `"${file.name}" could not be imported.`);
-      if (!(err instanceof ImportError)) console.error('[Upload]', err);
-    } finally {
-      setUploadingName(null);
-    }
-  }, []);
-
-  // Join an existing room. It is added to the list only once the server
-  // confirms it exists (handleJoined); otherwise handleJoinError reports it.
-  const handleJoinRoom = useCallback((roomId) => {
-    const cleanId = (roomId || '').trim();
-    if (!cleanId) return;
-    if (!ROOM_ID.test(cleanId)) {
-      setRoomError(`"${cleanId}" is not a valid room id. Use 1-64 letters, digits, "-" or "_".`);
-      return;
-    }
-    setRoomError(null);
-    setActiveDocId(cleanId);
-    setRoomInUrl(cleanId);
-  }, []);
+  const handleSelectDoc = useCallback((docId) => setActiveDocId(docId), []);
 
   const people = [
     { key: `self-${siteId}`, name: userName, color: userColor, self: true },
@@ -548,10 +452,9 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
     })),
   ];
 
-  const banners = [
-    persistenceError && { key: 'persist', text: persistenceError, dismiss: () => setPersistenceError(null) },
-    roomError && { key: 'room', text: roomError, dismiss: () => setRoomError(null) },
-  ].filter(Boolean);
+  const banners = [roomError && { key: 'room', text: roomError, dismiss: () => setRoomError(null) }].filter(
+    Boolean
+  );
 
   return (
     <div
@@ -561,6 +464,7 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
     >
       <TopBar
         onHome={onHome}
+        roomName={room.name}
         docTitle={activeDoc.title}
         onRenameDoc={handleUpdateTitle}
         connectionStatus={connectionStatus}
@@ -590,7 +494,10 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
 
       <div className="app-body">
         <Sidebar
-          documents={documents.filter((d) => !d.trashed || d.id === activeDocId)}
+          roomId={room.roomId}
+          roomName={room.name}
+          onRenameRoom={handleRenameRoom}
+          documents={documents}
           activeDocId={activeDocId}
           onSelectDoc={handleSelectDoc}
           onCreateDoc={handleCreateDoc}
@@ -598,7 +505,6 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
           uploadingName={uploadingName}
           onJoinRoom={handleJoinRoom}
           onRenameDoc={handleRenameDoc}
-          onToggleStar={handleToggleStar}
           onRemoveDoc={handleRemoveDoc}
           onCopyLink={handleCopyLink}
           onCopyId={handleCopyId}
@@ -609,6 +515,7 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
 
         <DocumentPane
           docId={activeDocId}
+          roomId={room.roomId}
           docTitle={activeDoc.title}
           fileType={fileType}
           onRenameDoc={handleUpdateTitle}
@@ -646,8 +553,8 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
 
       {isShareOpen && (
         <ShareModal
-          docId={activeDocId}
-          docTitle={activeDoc.title}
+          docId={room.roomId}
+          docTitle={room.name}
           people={people}
           onCopy={copyText}
           onClose={() => setIsShareOpen(false)}
@@ -656,9 +563,6 @@ function EditorApp({ onHome, start, themePreference, setThemePreference }) {
     </div>
   );
 }
-
-// Which screen to show: the home screen at "/", the editor at "/?room=<id>".
-const viewFromUrl = () => (getRoomFromUrl() ? 'editor' : 'home');
 
 // Home screen section from "/?view=all" (Home when absent or unknown)
 function sectionFromUrl() {
@@ -670,23 +574,180 @@ function sectionFromUrl() {
   }
 }
 
+function RoomMissing({ roomId, message, onHome }) {
+  return (
+    <div className="room-missing">
+      <div className="room-missing-card" role="alert">
+        <h1>Room not found</h1>
+        <p>
+          {ROOM_ID.test(roomId)
+            ? `Room "${roomId}" was not found. Check the id or ask for a new invite link.`
+            : message || `"${roomId}" is not a valid room id.`}
+        </p>
+        <button type="button" className="btn btn-primary" onClick={onHome}>
+          Back to your rooms
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// A room with no documents yet (a new room starts like this): the room's
+// sidebar, and a prompt to add a blank document or upload a file.
+function EmptyRoom({ room, roomApi, roomError, setRoomError, onHome, onOpenRoom, themePreference, setThemePreference }) {
+  const { uploadingName, handleCreateDoc, handleUploadDoc, handleRenameRoom, handleJoinRoom } = useRoomActions({
+    roomApi,
+    setRoomError,
+    onOpenRoom,
+  });
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const fileRef = useRef(null);
+  const noop = useCallback(() => {}, []);
+
+  return (
+    <div className="app has-left">
+      <TopBar
+        onHome={onHome}
+        roomName={room.name}
+        docTitle={null}
+        onRenameDoc={noop}
+        connectionStatus="online"
+        people={[]}
+        onOpenShare={() => setIsShareOpen(true)}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
+        isLeftOpen
+        onToggleLeft={noop}
+        isRightOpen={false}
+        onToggleRight={noop}
+      />
+      {roomError && (
+        <div className="banners">
+          <div className="banner" role="alert">
+            <span>{roomError}</span>
+            <button type="button" className="icon-btn icon-btn-sm" onClick={() => setRoomError(null)} aria-label="Dismiss">
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="app-body">
+        <Sidebar
+          roomId={room.roomId}
+          roomName={room.name}
+          onRenameRoom={handleRenameRoom}
+          documents={[]}
+          activeDocId={null}
+          onSelectDoc={noop}
+          onCreateDoc={handleCreateDoc}
+          onUploadDoc={handleUploadDoc}
+          uploadingName={uploadingName}
+          onJoinRoom={handleJoinRoom}
+          onRenameDoc={noop}
+          onRemoveDoc={noop}
+          onCopyLink={() => copyText(inviteUrlFor(room.roomId))}
+          onCopyId={() => copyText(room.roomId)}
+          isOpen
+          isDrawer={false}
+          onClose={noop}
+        />
+        <main className="doc-pane empty-room" aria-label="Document">
+          <div className="empty-room-card">
+            <h1 className="empty-room-title">This room has no documents yet</h1>
+            <p className="empty-room-text">Start a blank document or upload a file. Everyone in the room sees it straight away.</p>
+            <div className="empty-room-actions">
+              <button type="button" className="btn btn-primary" onClick={handleCreateDoc}>
+                <FilePlus2 size={15} strokeWidth={1.9} /> New document
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => fileRef.current && fileRef.current.click()}
+                disabled={!!uploadingName}
+              >
+                {uploadingName ? <Loader2 size={15} className="spin" /> : <Upload size={15} strokeWidth={1.9} />}
+                {uploadingName ? `Importing ${uploadingName}…` : 'Upload a file'}
+              </button>
+            </div>
+            <p className="empty-room-hint">Uploads: {ACCEPTED_HINT}</p>
+            <input
+              ref={fileRef}
+              type="file"
+              hidden
+              aria-label="Upload a file into this room"
+              onChange={(e) => {
+                const file = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (file) handleUploadDoc(file);
+              }}
+            />
+          </div>
+        </main>
+      </div>
+      {isShareOpen && (
+        <ShareModal docId={room.roomId} docTitle={room.name} people={[]} onCopy={copyText} onClose={() => setIsShareOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+// One open room: loads it from the server, then shows its documents in the
+// editor, or the empty room when it has none.
+function RoomView({ roomId, initialDocId, onHome, onOpenRoom, onRoomLoaded, themePreference, setThemePreference }) {
+  const [roomError, setRoomError] = useState(null);
+  const [addedDoc, setAddedDoc] = useState(null);
+  const roomApi = useRoom(SERVER_URL, roomId, {
+    onDocAdded: (docId) => setAddedDoc({ docId }),
+    onError: (err) => setRoomError(err.message || 'The room could not be changed.'),
+  });
+  const { room } = roomApi;
+
+  useEffect(() => {
+    if (!room) return;
+    // A room made from an old document gets the name this browser knew it by
+    const names = legacyNames(loadSavedRooms(), room);
+    if (names) {
+      roomApi.renameRoom(names.roomName);
+      if (names.docTitle) roomApi.renameDoc(room.documents[0].docId, names.docTitle);
+    }
+    onRoomLoaded(room, roomId);
+  }, [room, roomId, onRoomLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (roomApi.notFound) return <RoomMissing roomId={roomId} message={roomApi.notFound} onHome={onHome} />;
+  if (!room) {
+    return (
+      <div className="room-loading" role="status">
+        Opening room…
+      </div>
+    );
+  }
+  const shared = { room, roomApi, roomError, setRoomError, onHome, onOpenRoom, themePreference, setThemePreference };
+  if (room.documents.length === 0) return <EmptyRoom {...shared} />;
+  return (
+    <EditorApp
+      key={room.roomId}
+      {...shared}
+      initialDocId={(addedDoc && addedDoc.docId) || initialDocId || roomApi.firstDocId}
+      addedDoc={addedDoc}
+    />
+  );
+}
+
 export default function App() {
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
-  const [view, setView] = useState(viewFromUrl);
-  // Bumped on every open from the home screen so the editor starts fresh
-  const [editorKey, setEditorKey] = useState(0);
-  const [start, setStart] = useState(null);
+  const [route, setRoute] = useState(readRoute);
+  // Bumped on every open so the room view starts fresh
+  const [openCount, setOpenCount] = useState(0);
   const [homeError, setHomeError] = useState(null);
-  const [uploadingName, setUploadingName] = useState(null);
   const [siteId] = useState(getOrCreateSiteId);
   const [section, setSection] = useState(sectionFromUrl);
   // This browser's rooms, as the home screen shows them
-  const [homeDocs, setHomeDocs] = useState(loadSavedDocuments);
+  const [homeRooms, setHomeRooms] = useState(loadSavedRooms);
 
-  // Back / forward between the home screen, its sections and a room
+  // Back / forward between the home screen, its sections and rooms
   useEffect(() => {
     const onPop = () => {
-      setView(viewFromUrl());
+      setRoute(readRoute());
       setSection(sectionFromUrl());
     };
     window.addEventListener('popstate', onPop);
@@ -694,94 +755,79 @@ export default function App() {
   }, []);
 
   // Re-read the list on coming home, and whenever another tab changes it
+  const atHome = !route.roomId;
   useEffect(() => {
-    if (view === 'home') setHomeDocs(loadSavedDocuments());
-  }, [view]);
+    if (atHome) setHomeRooms(loadSavedRooms());
+  }, [atHome]);
   useEffect(() => {
     const onStorage = (e) => {
-      if (e.key === STORAGE_KEY || e.key === null) setHomeDocs(loadSavedDocuments());
+      if (e.key === STORAGE_KEY || e.key === null) setHomeRooms(loadSavedRooms());
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   const showSection = useCallback((next) => {
-    try {
-      const url = new URL(window.location);
-      url.searchParams.delete('room');
-      if (next === 'home') url.searchParams.delete('view');
-      else url.searchParams.set('view', next);
-      window.history.pushState({}, '', url);
-    } catch {
-      // history unavailable: the section still changes
-    }
+    writeUrl({ room: null, doc: null, view: next === 'home' ? null : next });
     setSection(next);
   }, []);
 
-  // Star, trash, restore or delete a room in this browser's list
-  const handleRoomChange = useCallback((docId, change) => {
-    const current = loadSavedDocuments();
-    const next = updateRoom(current, docId, change);
-    if (next === current) return;
-    if (!saveDocuments(next)) {
+  const saveRoomList = useCallback((next) => {
+    if (!saveRooms(next)) {
       setHomeError('Could not update the room list on this browser.');
-      return;
-    }
-    setHomeDocs(next);
-  }, []);
-
-  const openEditor = useCallback((docId, startWith = null) => {
-    setRoomInUrl(docId);
-    setStart(startWith);
-    setHomeError(null);
-    setEditorKey((k) => k + 1);
-    setView('editor');
-  }, []);
-
-  const goHome = useCallback(() => {
-    clearRoomFromUrl();
-    setSection(sectionFromUrl());
-    setView('home');
-  }, []);
-
-  // Record a new room in this browser's list before the editor creates it
-  const addRoom = useCallback((doc) => {
-    if (!saveDocuments([...loadSavedDocuments(), doc])) {
-      setHomeError('Could not save the new room on this browser.');
       return false;
     }
+    setHomeRooms(next);
     return true;
   }, []);
 
-  const handleCreateRoom = useCallback(() => {
-    const id = newRoomId();
-    if (addRoom({ id, title: `New Document ${id}`, createdAt: Date.now() })) {
-      openEditor(id, { kind: 'create', id });
-    }
-  }, [addRoom, openEditor]);
-
-  const handleUploadRoom = useCallback(
-    async (file) => {
-      setHomeError(null);
-      setUploadingName(file.name);
-      try {
-        const { text, title } = await importFile(file);
-        const id = newRoomId();
-        openEditor(id, { kind: 'upload', id, text, title });
-      } catch (err) {
-        setHomeError(err instanceof ImportError ? err.message : `"${file.name}" could not be imported.`);
-        if (!(err instanceof ImportError)) console.error('[Upload]', err);
-      } finally {
-        setUploadingName(null);
-      }
+  // Star, trash, restore or delete a room in this browser's list
+  const handleRoomChange = useCallback(
+    (roomId, change) => {
+      const current = loadSavedRooms();
+      const next = updateRoom(current, roomId, change);
+      if (next !== current) saveRoomList(next);
     },
-    [openEditor]
+    [saveRoomList]
   );
 
-  if (view === 'home') {
+  const openRoom = useCallback((roomId, { docId = null } = {}) => {
+    writeUrl({ room: roomId, doc: docId });
+    setRoute({ roomId, docId });
+    setHomeError(null);
+    setOpenCount((n) => n + 1);
+  }, []);
+
+  const goHome = useCallback(() => {
+    writeUrl({ room: null, doc: null });
+    setRoute({ roomId: null, docId: null });
+    setSection(sectionFromUrl());
+  }, []);
+
+  // The server sent a room: remember it on this browser (an old document link
+  // may have led to a different room id, which then goes in the URL)
+  const handleRoomLoaded = useCallback((room, requestedId) => {
+    saveRooms(rememberRoom(loadSavedRooms(), room, { requestedId }));
+    if (room.roomId !== requestedId) writeUrl({ room: room.roomId }, true);
+  }, []);
+
+  // New room (from the dialog): made on the server first, empty; then it is
+  // recorded on this browser and opened. Returns a message when it fails.
+  const handleCreateRoom = useCallback(
+    async ({ roomId, name }) => {
+      const problem = await createRoom(SERVER_URL, { roomId, name });
+      if (problem) return problem;
+      saveRoomList([...loadSavedRooms().filter((r) => r.id !== roomId), { id: roomId, name, createdAt: Date.now() }]);
+      openRoom(roomId);
+      return null;
+    },
+    [openRoom, saveRoomList]
+  );
+
+  if (!route.roomId) {
     return (
       <Dashboard
-        documents={homeDocs}
+        rooms={homeRooms}
         section={section}
         onSection={showSection}
         onRoomChange={handleRoomChange}
@@ -791,11 +837,9 @@ export default function App() {
         userColor={COLLAB_COLORS[(siteId || 1) % COLLAB_COLORS.length]}
         themePreference={themePreference}
         onThemeChange={setThemePreference}
-        onOpenRoom={(id) => openEditor(id)}
-        onJoinRoom={(id) => openEditor(id)}
+        onOpenRoom={(id, docId) => openRoom(id, { docId })}
+        onJoinRoom={(id) => openRoom(id)}
         onCreateRoom={handleCreateRoom}
-        onUploadRoom={handleUploadRoom}
-        uploadingName={uploadingName}
         error={homeError}
         onDismissError={() => setHomeError(null)}
       />
@@ -803,10 +847,13 @@ export default function App() {
   }
 
   return (
-    <EditorApp
-      key={editorKey}
+    <RoomView
+      key={`${route.roomId}:${openCount}`}
+      roomId={route.roomId}
+      initialDocId={route.docId}
       onHome={goHome}
-      start={start}
+      onOpenRoom={(id) => openRoom(id)}
+      onRoomLoaded={handleRoomLoaded}
       themePreference={themePreference}
       setThemePreference={setThemePreference}
     />

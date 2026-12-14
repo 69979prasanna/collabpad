@@ -5,8 +5,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, Copy, Check, Link2 } from 'lucide-react';
 import { Avatar } from './Primitives';
 
-export function inviteUrlFor(docId) {
-  return `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(docId)}`;
+export function inviteUrlFor(roomId, docId = null) {
+  const doc = docId && docId !== roomId ? `&doc=${encodeURIComponent(docId)}` : '';
+  return `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}${doc}`;
 }
 
 function CopyField({ label, value, onCopy, primary = false }) {
@@ -93,7 +94,7 @@ export function ShareModal({ docId, docTitle, people = [], onCopy, onClose }) {
               Share “{docTitle}”
             </h2>
             <p id="share-desc" className="modal-desc">
-              Anyone with the link can open this document and edit it with you in real time.
+              Anyone with the link can open this room and edit its documents with you in real time.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close dialog">

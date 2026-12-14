@@ -28,10 +28,51 @@ function createRoom(roomId) {
 
 const room = (testInfo) => createRoom(`e2e-${testInfo.testId.slice(0, 10)}-${Date.now() % 100000}`);
 
-async function openUser(browser, roomId) {
+// Create a room holding several documents, as the home screen's New room does.
+// `docs` is [[docId, title], ...]; the first is made with the room.
+function createRealRoom(roomId, name, docs) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(WS_URL);
+    const [[firstId, firstTitle], ...more] = docs;
+    let waiting = more.length;
+    ws.onopen = () =>
+      ws.send(JSON.stringify({ type: 'room_create', roomId, name, docId: firstId, title: firstTitle }));
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'error') {
+        ws.close();
+        reject(new Error(`could not create room ${roomId}: ${event.data}`));
+      } else if (msg.type === 'room' && msg.room.documents.length === 1) {
+        for (const [docId, title] of more) ws.send(JSON.stringify({ type: 'room_add_doc', roomId, docId, title }));
+        if (waiting === 0) {
+          ws.close();
+          resolve(roomId);
+        }
+      } else if (msg.type === 'doc_added' && --waiting === 0) {
+        ws.close();
+        resolve(roomId);
+      }
+    };
+    ws.onerror = () => reject(new Error(`could not reach ${WS_URL}`));
+  });
+}
+
+// New room from the home screen: name it in the dialog, keep or set its id.
+async function newRoomFromHome(page, name, roomId = null) {
+  await page.getByRole('button', { name: 'New room' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New room' });
+  await dialog.getByLabel('Room name').fill(name);
+  if (roomId) await dialog.getByLabel('Room ID').fill(roomId);
+  const id = await dialog.getByLabel('Room ID').inputValue();
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  return id;
+}
+
+// `where` is a room id, or a whole query string such as "?room=r&doc=d"
+async function openUser(browser, where) {
   const context = await browser.newContext();
   const page = await context.newPage();
-  await page.goto(`/?room=${roomId}`);
+  await page.goto(where.startsWith('?') ? `/${where}` : `/?room=${where}`);
   await expect(page.getByLabel('Status: Connected')).toBeVisible();
   // Wait until the server has assigned this tab its site id (>= 1000).
   await expect(page.locator('.collab-site').first()).toHaveText(/Site ID: #1\d{3,}/);
@@ -170,27 +211,27 @@ test('edits typed while offline stay on screen after reconnecting', async ({ bro
   await bob.context.close();
 });
 
-test('joining an unknown room shows an error and stays in the current room', async ({ browser }, testInfo) => {
+test('joining an unknown room says it was not found, and Back returns to the room', async ({ browser }, testInfo) => {
   const id = await room(testInfo);
   const ann = await openUser(browser, id);
   await ann.editor.click();
   await ann.page.keyboard.type('still here');
 
-  await ann.page.getByRole('button', { name: 'Join Existing Room' }).click();
+  await ann.page.getByRole('button', { name: 'Join another room' }).click();
   await ann.page.getByLabel('Enter Room ID to join').fill('no-such-room');
   await ann.page.getByRole('button', { name: 'Join', exact: true }).click();
 
   await expect(ann.page.getByRole('alert')).toContainText('Room "no-such-room" was not found');
+  await ann.page.goBack();
   await expect(ann.page).toHaveURL(new RegExp(`room=${id}$`));
   await expect(ann.editor).toHaveValue('still here');
-  await expect(ann.page.locator('[data-doc-id="no-such-room"]')).toHaveCount(0);
   await ann.context.close();
 });
 
 test('an invalid room id is rejected before anything is sent', async ({ browser }, testInfo) => {
   const id = await room(testInfo);
   const ann = await openUser(browser, id);
-  await ann.page.getByRole('button', { name: 'Join Existing Room' }).click();
+  await ann.page.getByRole('button', { name: 'Join another room' }).click();
   await ann.page.getByLabel('Enter Room ID to join').fill('has space');
   await ann.page.getByRole('button', { name: 'Join', exact: true }).click();
   await expect(ann.page.getByRole('alert')).toContainText('not a valid room id');
@@ -198,24 +239,24 @@ test('an invalid room id is rejected before anything is sent', async ({ browser 
   await ann.context.close();
 });
 
-test('a shared link to an unknown room falls back with an error', async ({ page }) => {
+test('a shared link to an unknown room says so and leads home', async ({ page }) => {
   await page.goto('/?room=typo-room-404');
   await expect(page.getByRole('alert')).toContainText('Room "typo-room-404" was not found');
-  await expect(page).toHaveURL(/room=demo$/);
-  await expect(page.getByLabel('Status: Connected')).toBeVisible();
+  await page.getByRole('button', { name: 'Back to your rooms' }).click();
+  await expect(page.getByRole('heading', { name: 'Your rooms' })).toBeVisible();
 });
 
 test('a new document can be created and then joined by another user', async ({ browser }) => {
   const ann = await openUser(browser, await createRoom(`e2e-home-${Date.now() % 100000}`));
   await ann.page.getByRole('button', { name: 'Add document' }).click();
   await ann.page.getByRole('menuitem', { name: /New document/ }).click();
-  await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
-  const newId = new URL(ann.page.url()).searchParams.get('room');
+  await expect(ann.page).toHaveURL(/doc=doc-[0-9a-f]{12}$/);
+  const newId = new URL(ann.page.url()).searchParams.get('doc');
   await expect(ann.page.locator(`[data-doc-id="${newId}"]`).first()).toBeVisible();
   await ann.editor.click();
   await ann.page.keyboard.type('fresh');
 
-  const bob = await openUser(browser, newId);
+  const bob = await openUser(browser, new URL(ann.page.url()).search);
   await expect(bob.editor).toHaveValue('fresh');
   await ann.context.close();
   await bob.context.close();
@@ -244,13 +285,12 @@ test('uploading a code file creates a shared document with its text', async ({ b
     mimeType: 'text/x-python',
     buffer: Buffer.from('def hi():\r\n    return "hi"\r\n'), // Windows line endings
   });
-  await expect(ann.page).toHaveURL(/room=doc-[0-9a-f]{12}$/);
+  await expect(ann.page).toHaveURL(/doc=doc-[0-9a-f]{12}$/);
   await expect(ann.editor).toHaveValue('def hi():\n    return "hi"\n');
   await expect(ann.page.locator('.doc-item', { hasText: 'hello.py' }).first()).toBeVisible();
 
   // A collaborator joining by link sees the same text and edits merge normally.
-  const newId = new URL(ann.page.url()).searchParams.get('room');
-  const bob = await openUser(browser, newId);
+  const bob = await openUser(browser, new URL(ann.page.url()).search);
   await expect(bob.editor).toHaveValue('def hi():\n    return "hi"\n');
   await bob.editor.click();
   await bob.editor.evaluate((el) => el.setSelectionRange(el.value.length, el.value.length));
@@ -485,7 +525,7 @@ test('an uploaded Java file downloads as Word, plain text or .java', async ({ br
   expect(renamed.name).toBe('Greeting.java');
 
   // The type comes from the server, so someone joining later gets it too
-  const bob = await openUser(browser, new URL(ann.page.url()).searchParams.get('room'));
+  const bob = await openUser(browser, new URL(ann.page.url()).search);
   await bob.page.getByRole('button', { name: 'Download' }).click();
   await expect(bob.page.getByRole('menuitem', { name: /Original format \(\.java\)/ })).toBeVisible();
 
@@ -560,7 +600,8 @@ test('the server checks the document name: main.py offers .py until renamed to p
 });
 
 test('the home screen shows who is editing and opens a room in the editor', async ({ browser }, testInfo) => {
-  const id = await room(testInfo);
+  const id = `e2e-launch-${testInfo.testId.slice(0, 6)}-${Date.now() % 100000}`;
+  await createRealRoom(id, 'Launch plan', [[`${id}-agenda`, 'Agenda']]);
   const ann = await openUser(browser, id);
   const annName = `Engineer-${await siteIdOf(ann.page)}`;
   const bob = await openUser(browser, id);
@@ -569,11 +610,12 @@ test('the home screen shows who is editing and opens a room in the editor', asyn
   await bob.page.getByRole('button', { name: 'Home' }).first().click();
   await expect(bob.page).toHaveURL(/\/$/);
   await expect(bob.page.getByRole('heading', { name: 'Your rooms' })).toBeVisible();
-  const card = bob.page.getByRole('button', { name: `Open Room #${id}` });
+  const card = bob.page.getByRole('button', { name: 'Open Launch plan' });
   await expect(card).toContainText('1 editing');
-  await expect(card).toContainText(annName);
+  await expect(card).toContainText(`${annName} in Agenda`);
+  await expect(card).toContainText('1 document');
   const activity = bob.page.getByRole('region', { name: 'Recent activity' });
-  await expect(activity).toContainText(`${annName} is editing Room #${id}`);
+  await expect(activity).toContainText(`${annName} is editing Agenda in Launch plan`);
   await expect(bob.page.getByRole('region', { name: 'Your account' })).toBeVisible();
 
   // Clicking the room opens the editor on it; Back returns home
@@ -588,7 +630,8 @@ test('the home screen shows who is editing and opens a room in the editor', asyn
 });
 
 test('a room made in one tab stays listed when another open tab changes the list', async ({ browser }, testInfo) => {
-  const id = await room(testInfo);
+  const id = `e2e-tabs-${testInfo.testId.slice(0, 6)}-${Date.now() % 100000}`;
+  await createRealRoom(id, 'Tab one room', [[`${id}-doc`, 'Notes']]);
   const context = await browser.newContext(); // one browser: tabs share the room list
   const first = await context.newPage();
   await first.goto(`/?room=${id}`);
@@ -597,32 +640,117 @@ test('a room made in one tab stays listed when another open tab changes the list
   // A second tab creates a room from the home screen
   const second = await context.newPage();
   await second.goto('/');
-  await second.getByRole('button', { name: 'New room' }).click();
-  await expect(second).toHaveURL(/\?room=doc-/);
-  const newId = new URL(second.url()).searchParams.get('room');
+  const newId = await newRoomFromHome(second, 'Made in tab two');
+  await expect(second).toHaveURL(new RegExp(`\\?room=${newId}$`));
+  await expect(second.getByText('This room has no documents yet')).toBeVisible();
 
   // The first tab, opened before that room existed, renames its own room
-  const title = first.getByLabel('Document title (large)');
-  await title.fill('Renamed in tab one');
-  await title.press('Enter');
+  const name = first.getByLabel('Room name');
+  await name.fill('Renamed in tab one');
+  await name.press('Enter');
+  await expect(first.locator('.breadcrumb-room')).toHaveText('Renamed in tab one');
 
-  const stored = await first.evaluate(() => JSON.parse(localStorage.getItem('collabpad_documents')));
-  expect(stored.map((d) => d.id)).toEqual(expect.arrayContaining([id, newId]));
-  expect(stored.find((d) => d.id === id).title).toBe('Renamed in tab one');
-  // ...and its own sidebar lists the new room too
-  await expect(first.getByRole('complementary', { name: 'Documents' })).toContainText(`New Document ${newId}`);
+  await expect
+    .poll(async () => first.evaluate(() => JSON.parse(localStorage.getItem('collabpad_rooms'))))
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id, name: 'Renamed in tab one' }),
+        expect.objectContaining({ id: newId, name: 'Made in tab two' }),
+      ])
+    );
   await context.close();
 });
 
+test('New room asks for a name and id, and opens an empty room', async ({ page }, testInfo) => {
+  await page.goto('/');
+  // Home has no upload: files go into a room
+  await expect(page.getByRole('button', { name: /Upload/ })).toHaveCount(0);
+
+  // Cancel leaves everything as it was
+  await page.getByRole('button', { name: 'New room' }).click();
+  await page.getByRole('dialog', { name: 'New room' }).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/$/);
+
+  // A taken id is refused in the dialog; nothing opens
+  const taken = `e2e-taken-${testInfo.testId.slice(0, 6)}-${Date.now() % 100000}`;
+  await createRealRoom(taken, 'Someone else', [[`${taken}-doc`, 'Theirs']]);
+  await newRoomFromHome(page, 'Mine', taken);
+  const dialog = page.getByRole('dialog', { name: 'New room' });
+  await expect(dialog.getByRole('alert')).toContainText(`"${taken}" is already taken`);
+  await expect(page).toHaveURL(/\/$/);
+
+  // A free id makes the room and opens it with no documents
+  const id = `e2e-new-${testInfo.testId.slice(0, 6)}-${Date.now() % 100000}`;
+  await dialog.getByLabel('Room ID').fill(id);
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await expect(page).toHaveURL(new RegExp(`\\?room=${id}$`));
+  await expect(page.getByLabel('Room name')).toHaveValue('Mine');
+  await expect(page.getByText('This room has no documents yet')).toBeVisible();
+  await expect(page.locator('.doc-item')).toHaveCount(0);
+
+  // Uploading a file there makes it the room's first document
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Upload a file' }).click();
+  await (await chooser).setFiles({ name: 'todo.md', mimeType: 'text/markdown', buffer: Buffer.from('- ship\n') });
+  await expect(page.getByLabel('Code and text collaborative editor')).toHaveValue('- ship\n');
+  await expect(page.locator('.doc-item-title')).toHaveText(['todo.md']);
+});
+
+test('a room holds several documents that everyone in it sees', async ({ browser }) => {
+  const ann = await (async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto('/');
+    await newRoomFromHome(page, 'Launch');
+    await page.getByRole('button', { name: 'New document' }).click();
+    await expect(page.getByLabel('Status: Connected')).toBeVisible();
+    return { context, page, editor: page.getByLabel('Code and text collaborative editor') };
+  })();
+  const docs = (page) => page.getByRole('complementary', { name: 'Room documents' }).locator('.doc-item-title');
+
+  // Ann adds a second document and names it
+  await ann.page.getByRole('button', { name: 'Add document' }).click();
+  await ann.page.getByRole('menuitem', { name: /New document/ }).click();
+  await expect(docs(ann.page)).toHaveText(['Untitled', 'Untitled']);
+  const title = ann.page.getByLabel('Document title (large)');
+  await title.fill('Plan');
+  await title.press('Enter');
+  await expect(docs(ann.page)).toHaveText(['Untitled', 'Plan']);
+
+  // Bob opens the room's invite link (no document named): he sees both documents
+  const roomId = new URL(ann.page.url()).searchParams.get('room');
+  const bob = await openUser(browser, roomId);
+  await expect(bob.page.getByLabel('Room name')).toHaveValue('Launch');
+  await expect(docs(bob.page)).toHaveText(['Untitled', 'Plan']);
+
+  // A document Ann adds shows up for Bob straight away
+  await ann.page.getByRole('button', { name: 'Add document' }).click();
+  await ann.page.getByRole('menuitem', { name: /New document/ }).click();
+  await expect(docs(bob.page)).toHaveText(['Untitled', 'Plan', 'Untitled']);
+
+  // Both edit "Plan" together
+  await ann.page.locator('.doc-item-row', { hasText: 'Plan' }).click();
+  await bob.page.locator('.doc-item-row', { hasText: 'Plan' }).click();
+  await expect(bob.page.getByLabel('Document title (large)')).toHaveValue('Plan');
+  await bob.editor.click();
+  await bob.page.keyboard.type('ship it');
+  await expect(ann.editor).toHaveValue('ship it');
+
+  await ann.context.close();
+  await bob.context.close();
+});
+
 test('the home sidebar lists all, shared, starred and trashed rooms', async ({ browser }, testInfo) => {
-  const id = await room(testInfo);
-  const ann = await openUser(browser, id); // keeps the room alive
+  const id = `e2e-side-${testInfo.testId.slice(0, 6)}-${Date.now() % 100000}`;
+  await createRealRoom(id, 'Design review', [[`${id}-doc`, 'Notes']]);
+  const ann = await openUser(browser, id); // someone editing in the room
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: 'Rooms' });
   const table = page.getByRole('table', { name: 'Rooms' });
-  const roomName = `Room #${id}`;
+  const roomName = 'Design review';
 
   // Joining someone else's room by id makes it "shared with me"
   await page.getByLabel('Search rooms or paste a room id').fill(id);

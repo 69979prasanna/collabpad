@@ -1,8 +1,8 @@
 // client/src/components/Dashboard.jsx
 // Home screen. The sidebar switches between Home (rooms people are editing
 // now, recent activity, this browser's account) and room lists: All rooms,
-// Shared with me, Starred and Trash. Opening any room hands over to the
-// editor (App).
+// Shared with me, Starred and Trash. A room holds several documents; opening
+// one hands over to the editor (App).
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Home,
@@ -12,7 +12,6 @@ import {
   Trash2,
   Search,
   Plus,
-  Upload,
   LogIn,
   ArrowRight,
   FileText,
@@ -25,9 +24,9 @@ import {
 import { Avatar } from './Primitives';
 import { COLLAB_COLORS } from '../hooks/useCollabSocket';
 import { useRoomsStatus } from '../hooks/useRoomsStatus';
-import { ACCEPTED_HINT } from '../lib/fileImport';
+import { NewRoomDialog } from './NewRoomDialog';
 import {
-  DEFAULT_DOCUMENTS,
+  STARTER_ROOM,
   ROOM_ID,
   activeRooms,
   buildActivity,
@@ -52,7 +51,7 @@ export const SECTIONS = {
 };
 
 const SECTION_HINT = {
-  all: 'Every room on this browser.',
+  all: 'Every room on this browser. Each room holds its own documents.',
   shared: 'Rooms someone else made that you joined from an invite link or room id.',
   starred: 'Rooms you starred, for quick access.',
   trash: 'Rooms removed from your lists. They stay on the server: restore one, or delete it from this browser.',
@@ -66,10 +65,12 @@ const EMPTY = {
   trash: 'Trash is empty.',
 };
 
-function originOf(doc) {
-  if (doc.createdAt) return 'Created here';
-  return DEFAULT_DOCUMENTS.some((d) => d.id === doc.id) ? 'Starter' : 'Joined';
+function originOf(room) {
+  if (room.createdAt) return 'Created here';
+  return room.id === STARTER_ROOM.id ? 'Starter' : 'Joined';
 }
+
+const docCount = (n) => (typeof n === 'number' ? `${n} document${n === 1 ? '' : 's'}` : null);
 
 function People({ people }) {
   return (
@@ -81,22 +82,25 @@ function People({ people }) {
   );
 }
 
-function RoomCard({ doc, people, now, onOpen }) {
+function RoomCard({ room, people, now, onOpen }) {
   const editing = people.length;
   return (
-    <button type="button" className="room-card" onClick={() => onOpen(doc.id)} aria-label={`Open ${doc.title}`}>
+    <button type="button" className="room-card" onClick={() => onOpen(room.id)} aria-label={`Open ${room.name}`}>
       <div className="room-card-head">
         <div className="room-card-titles">
-          <span className="room-card-title">{doc.title}</span>
-          <span className="room-card-id">{doc.id}</span>
+          <span className="room-card-title">{room.name}</span>
+          <span className="room-card-id">
+            {room.id}
+            {docCount(room.documents) && ` · ${docCount(room.documents)}`}
+          </span>
         </div>
         {editing > 0 && <span className="badge badge-live">{editing} editing</span>}
       </div>
       <p className="room-card-meta">
         {editing > 0
-          ? people.map((p) => p.name).join(', ')
-          : doc.lastOpened
-          ? `You opened it ${timeAgo(doc.lastOpened, now)}`
+          ? people.map((p) => `${p.name} in ${p.docTitle || p.docId}`).join(', ')
+          : room.lastOpened
+          ? `You opened it ${timeAgo(room.lastOpened, now)}`
           : 'Not opened on this browser yet'}
       </p>
       <div className="room-card-foot">
@@ -123,18 +127,21 @@ function RoomTable({ rooms, peopleIn, now, inTrash, onOpen, onRoomChange, empty 
           Actions
         </span>
       </div>
-      {rooms.map((doc) => {
-        const people = peopleIn.get(doc.id) || [];
+      {rooms.map((room) => {
+        const people = peopleIn.get(room.id) || [];
         return (
-          <div className="room-table-row" role="row" key={doc.id}>
+          <div className="room-table-row" role="row" key={room.id}>
             <span role="cell" className="room-table-room">
-              <button type="button" className="room-table-open" onClick={() => onOpen(doc.id)}>
+              <button type="button" className="room-table-open" onClick={() => onOpen(room.id)}>
                 <span className="room-table-icon" aria-hidden="true">
                   <FileText size={15} strokeWidth={1.75} />
                 </span>
                 <span className="room-table-titles">
-                  <span className="room-table-title">{doc.title}</span>
-                  <span className="room-card-id">{doc.id}</span>
+                  <span className="room-table-title">{room.name}</span>
+                  <span className="room-card-id">
+                    {room.id}
+                    {docCount(room.documents) && ` · ${docCount(room.documents)}`}
+                  </span>
                 </span>
               </button>
             </span>
@@ -149,10 +156,10 @@ function RoomTable({ rooms, peopleIn, now, inTrash, onOpen, onRoomChange, empty 
               )}
             </span>
             <span role="cell">
-              <span className="badge badge-muted">{originOf(doc)}</span>
+              <span className="badge badge-muted">{originOf(room)}</span>
             </span>
             <span role="cell" className="room-table-muted">
-              {inTrash ? timeAgo(doc.trashedAt, now) : timeAgo(doc.lastOpened, now)}
+              {inTrash ? timeAgo(room.trashedAt, now) : timeAgo(room.lastOpened, now)}
             </span>
             <span role="cell" className="room-table-actions">
               {inTrash ? (
@@ -160,16 +167,16 @@ function RoomTable({ rooms, peopleIn, now, inTrash, onOpen, onRoomChange, empty 
                   <button
                     type="button"
                     className="btn btn-sm btn-secondary"
-                    onClick={() => onRoomChange(doc.id, 'restore')}
-                    aria-label={`Restore ${doc.title}`}
+                    onClick={() => onRoomChange(room.id, 'restore')}
+                    aria-label={`Restore ${room.name}`}
                   >
                     <RotateCcw size={13} strokeWidth={1.9} /> Restore
                   </button>
                   <button
                     type="button"
                     className="btn btn-sm btn-ghost btn-danger"
-                    onClick={() => onRoomChange(doc.id, 'delete')}
-                    aria-label={`Delete ${doc.title} from this browser`}
+                    onClick={() => onRoomChange(room.id, 'delete')}
+                    aria-label={`Delete ${room.name} from this browser`}
                   >
                     Delete
                   </button>
@@ -178,18 +185,18 @@ function RoomTable({ rooms, peopleIn, now, inTrash, onOpen, onRoomChange, empty 
                 <>
                   <button
                     type="button"
-                    className={`icon-btn icon-btn-sm ${doc.starred ? 'is-starred' : ''}`}
-                    onClick={() => onRoomChange(doc.id, 'star')}
-                    aria-pressed={!!doc.starred}
-                    aria-label={doc.starred ? `Unstar ${doc.title}` : `Star ${doc.title}`}
+                    className={`icon-btn icon-btn-sm ${room.starred ? 'is-starred' : ''}`}
+                    onClick={() => onRoomChange(room.id, 'star')}
+                    aria-pressed={!!room.starred}
+                    aria-label={room.starred ? `Unstar ${room.name}` : `Star ${room.name}`}
                   >
                     <Star size={14} strokeWidth={1.9} />
                   </button>
                   <button
                     type="button"
                     className="icon-btn icon-btn-sm"
-                    onClick={() => onRoomChange(doc.id, 'trash')}
-                    aria-label={`Move ${doc.title} to trash`}
+                    onClick={() => onRoomChange(room.id, 'trash')}
+                    aria-label={`Move ${room.name} to trash`}
                   >
                     <Trash2 size={14} strokeWidth={1.9} />
                   </button>
@@ -204,7 +211,7 @@ function RoomTable({ rooms, peopleIn, now, inTrash, onOpen, onRoomChange, empty 
 }
 
 export function Dashboard({
-  documents,
+  rooms: savedRooms,
   serverUrl,
   siteId,
   userName,
@@ -215,32 +222,38 @@ export function Dashboard({
   onSection,
   onOpenRoom,
   onCreateRoom,
-  onUploadRoom,
   onJoinRoom,
   onRoomChange,
-  uploadingName = null,
   error = null,
   onDismissError,
 }) {
   const [query, setQuery] = useState('');
   const [joinError, setJoinError] = useState(null);
   const [allFilter, setAllFilter] = useState('all'); // 'all' | 'created' | 'shared'
+  const [newRoomOpen, setNewRoomOpen] = useState(false);
   const searchRef = useRef(null);
-  const fileRef = useRef(null);
   const now = Date.now();
 
+  const savedIds = useMemo(() => activeRooms(savedRooms).map((r) => r.id), [savedRooms]);
+  const { rooms: live, online } = useRoomsStatus(serverUrl, savedIds);
+  // The server's name and document count win over what this browser remembers
+  const documents = useMemo(() => {
+    const fresh = new Map(live.map((r) => [r.roomId, r]));
+    return savedRooms.map((r) => {
+      const f = fresh.get(r.id);
+      // (a room from an old document is named after its id until first opened)
+      return f ? { ...r, name: f.name !== f.roomId ? f.name : r.name, documents: f.documents } : r;
+    });
+  }, [savedRooms, live]);
   const active = useMemo(() => activeRooms(documents), [documents]);
-  const docIds = useMemo(() => active.map((d) => d.id), [active]);
-  const { rooms: live, online } = useRoomsStatus(serverUrl, docIds);
   const peopleIn = useMemo(() => {
     const map = new Map();
-    for (const room of live) map.set(room.docId, room.people || []);
+    for (const room of live) map.set(room.roomId, room.people || []);
     return map;
   }, [live]);
 
-  const byId = useMemo(() => new Map(active.map((d) => [d.id, d])), [active]);
-  const liveDocs = live.filter((r) => byId.has(r.docId)).map((r) => byId.get(r.docId));
-  const cards = liveDocs.length > 0 ? liveDocs : recentRooms(active, CARD_COUNT);
+  const liveRooms = active.filter((r) => (peopleIn.get(r.id) || []).length > 0);
+  const cards = liveRooms.length > 0 ? liveRooms : recentRooms(active, CARD_COUNT);
   const created = createdRooms(documents);
   const shared = sharedRooms(documents);
   const starred = starredRooms(documents);
@@ -277,12 +290,6 @@ export function Dashboard({
     else if (results && results.length === 0) joinTyped();
   };
 
-  const handleFile = (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (file) onUploadRoom(file);
-  };
-
   const title = section === 'home' ? 'Your rooms' : SECTIONS[section].label;
   const subtitle =
     section === 'home' ? 'Pick up a document, see who is editing, or start a new room.' : SECTION_HINT[section];
@@ -317,13 +324,13 @@ export function Dashboard({
             <ul>
               {starred.map((d, i) => (
                 <li key={d.id}>
-                  <button type="button" className="home-nav-item" onClick={() => onOpenRoom(d.id)} title={d.title}>
+                  <button type="button" className="home-nav-item" onClick={() => onOpenRoom(d.id)} title={d.name}>
                     <span
                       className="home-nav-dot"
                       style={{ background: COLLAB_COLORS[i % COLLAB_COLORS.length] }}
                       aria-hidden="true"
                     />
-                    <span className="home-nav-label">{d.title}</span>
+                    <span className="home-nav-label">{d.name}</span>
                   </button>
                 </li>
               ))}
@@ -365,18 +372,7 @@ export function Dashboard({
               <LogIn size={14} strokeWidth={1.9} />
               Join by id
             </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => fileRef.current?.click()}
-              disabled={!!uploadingName}
-              data-tip={ACCEPTED_HINT}
-            >
-              <Upload size={14} strokeWidth={1.9} />
-              {uploadingName ? 'Reading…' : 'Upload'}
-            </button>
-            <input ref={fileRef} type="file" hidden onChange={handleFile} aria-label="Upload a file as a new room" />
-            <button type="button" className="btn btn-primary" onClick={onCreateRoom}>
+            <button type="button" className="btn btn-primary" onClick={() => setNewRoomOpen(true)}>
               <Plus size={15} strokeWidth={2} />
               New room
             </button>
@@ -415,7 +411,7 @@ export function Dashboard({
                   <li key={d.id}>
                     <button type="button" className="home-result" onClick={() => onOpenRoom(d.id)}>
                       <FileText size={15} strokeWidth={1.75} />
-                      <span className="home-result-title">{d.title}</span>
+                      <span className="home-result-title">{d.name}</span>
                       <span className="home-result-id">{d.id}</span>
                       <span className="home-result-time">{timeAgo(d.lastOpened, now)}</span>
                     </button>
@@ -430,7 +426,7 @@ export function Dashboard({
           <>
             <section className="home-section" aria-labelledby="home-live">
               <h2 className="home-section-title" id="home-live">
-                {liveDocs.length > 0 ? (
+                {liveRooms.length > 0 ? (
                   <>
                     <span className="live-dot" aria-hidden="true" /> Live now
                     <span className="home-section-hint">Rooms with people editing right now</span>
@@ -445,8 +441,8 @@ export function Dashboard({
                 )}
               </h2>
               <div className="room-cards">
-                {cards.map((doc) => (
-                  <RoomCard key={doc.id} doc={doc} people={peopleIn.get(doc.id) || []} now={now} onOpen={onOpenRoom} />
+                {cards.map((room) => (
+                  <RoomCard key={room.id} room={room} people={peopleIn.get(room.id) || []} now={now} onOpen={onOpenRoom} />
                 ))}
               </div>
             </section>
@@ -467,11 +463,23 @@ export function Dashboard({
                         />
                         <span className="activity-text">
                           <strong>{item.who}</strong> {item.verb}{' '}
-                          <button type="button" className="link-btn" onClick={() => onOpenRoom(item.docId)}>
+                          {item.live && (
+                            <>
+                              <button
+                                type="button"
+                                className="link-btn"
+                                onClick={() => onOpenRoom(item.roomId, item.docId)}
+                              >
+                                {item.doc}
+                              </button>{' '}
+                              in{' '}
+                            </>
+                          )}
+                          <button type="button" className="link-btn" onClick={() => onOpenRoom(item.roomId)}>
                             {item.title}
                           </button>
                         </span>
-                        <span className="activity-id">{item.docId}</span>
+                        <span className="activity-id">{item.roomId}</span>
                         <span className={`activity-time ${item.live ? 'is-live' : ''}`}>
                           {item.live ? 'now' : timeAgo(item.at, now)}
                         </span>
@@ -550,6 +558,8 @@ export function Dashboard({
           </section>
         )}
       </main>
+
+      {newRoomOpen && <NewRoomDialog onCreate={onCreateRoom} onClose={() => setNewRoomOpen(false)} />}
     </div>
   );
 }
