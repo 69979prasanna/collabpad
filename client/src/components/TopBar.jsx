@@ -24,6 +24,7 @@ const THEME_ICON = { light: Sun, dark: Moon, system: Monitor };
 
 export function TopBar({
   onHome,
+  roomName,
   docTitle,
   onRenameDoc,
   connectionStatus,
@@ -73,7 +74,13 @@ export function TopBar({
             Home
           </button>
           <ChevronRight size={14} className="breadcrumb-sep" aria-hidden="true" />
-          <TitleInput className="breadcrumb-title" value={docTitle} onCommit={onRenameDoc} />
+          {roomName && (
+            <>
+              <span className="breadcrumb-room">{roomName}</span>
+              {docTitle != null && <ChevronRight size={14} className="breadcrumb-sep" aria-hidden="true" />}
+            </>
+          )}
+          {docTitle != null && <TitleInput className="breadcrumb-title" value={docTitle} onCommit={onRenameDoc} />}
         </nav>
       </div>
 

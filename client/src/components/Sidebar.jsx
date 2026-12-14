@@ -1,6 +1,7 @@
 // client/src/components/Sidebar.jsx
-// Left navigation: workspace header, search, favorites, recent and all
-// documents, the add (new / upload) menu, per-document menus and room joining.
+// Left navigation for the open room: the room's name (rename in place), search,
+// its documents, the add (new / upload) menu, per-document menus and joining
+// another room.
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -9,8 +10,6 @@ import {
   FilePlus2,
   Upload,
   Loader2,
-  Star,
-  StarOff,
   MoreHorizontal,
   Pencil,
   Link2,
@@ -22,14 +21,11 @@ import { Menu, MenuItem, MenuSeparator } from './Menu';
 import { TitleInput } from './Primitives';
 import { ACCEPTED_HINT } from '../lib/fileImport';
 
-const RECENT_LIMIT = 5;
-
 function DocItem({
   doc,
   isActive,
   onSelect,
   onRename,
-  onToggleStar,
   onCopyLink,
   onCopyId,
   onRemove,
@@ -37,7 +33,7 @@ function DocItem({
 }) {
   const [renaming, setRenaming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const title = doc.title || `Room ${doc.id}`;
+  const title = doc.title || 'Untitled';
 
   return (
     <li
@@ -70,7 +66,6 @@ function DocItem({
         >
           <FileText size={15} strokeWidth={1.75} className="doc-item-icon" />
           <span className="doc-item-title">{title}</span>
-          {doc.starred && <Star size={12} className="doc-item-star" aria-label="Favorite" />}
         </button>
       )}
       {!renaming && (
@@ -84,17 +79,11 @@ function DocItem({
           <MenuItem icon={<Pencil size={14} />} onClick={() => setRenaming(true)}>
             Rename
           </MenuItem>
-          <MenuItem
-            icon={doc.starred ? <StarOff size={14} /> : <Star size={14} />}
-            onClick={() => onToggleStar(doc.id)}
-          >
-            {doc.starred ? 'Remove from favorites' : 'Add to favorites'}
-          </MenuItem>
           <MenuSeparator />
           <MenuItem icon={<Link2 size={14} />} onClick={() => onCopyLink(doc.id)}>
-            Copy invite link
+            Copy link to this document
           </MenuItem>
-          <MenuItem icon={<Hash size={14} />} onClick={() => onCopyId(doc.id)}>
+          <MenuItem icon={<Hash size={14} />} onClick={() => onCopyId()}>
             Copy room ID
           </MenuItem>
           <MenuSeparator />
@@ -102,10 +91,10 @@ function DocItem({
             icon={<X size={14} />}
             danger
             disabled={!canRemove}
-            hint="The room itself is kept"
+            hint="For everyone in the room"
             onClick={() => onRemove(doc.id)}
           >
-            Remove from list
+            Remove from room
           </MenuItem>
         </Menu>
       )}
@@ -129,6 +118,9 @@ function Section({ title, count, children, action }) {
 }
 
 export function Sidebar({
+  roomId,
+  roomName,
+  onRenameRoom,
   documents,
   activeDocId,
   onSelectDoc,
@@ -137,7 +129,6 @@ export function Sidebar({
   uploadingName = null,
   onJoinRoom,
   onRenameDoc,
-  onToggleStar,
   onRemoveDoc,
   onCopyLink,
   onCopyId,
@@ -160,15 +151,6 @@ export function Sidebar({
         : null,
     [documents, q]
   );
-  const favorites = documents.filter((d) => d.starred);
-  const recent = useMemo(
-    () =>
-      documents
-        .filter((d) => d.lastOpened)
-        .sort((a, b) => b.lastOpened - a.lastOpened)
-        .slice(0, RECENT_LIMIT),
-    [documents]
-  );
 
   const afterNavigate = () => {
     if (isDrawer && onClose) onClose();
@@ -182,7 +164,6 @@ export function Sidebar({
       afterNavigate();
     },
     onRename: onRenameDoc,
-    onToggleStar,
     onCopyLink,
     onCopyId,
     onRemove: onRemoveDoc,
@@ -234,17 +215,19 @@ export function Sidebar({
   return (
     <aside
       className={`sidebar sidebar-left ${isOpen ? 'is-open' : 'is-closed'} ${isDrawer ? 'is-drawer' : ''}`}
-      aria-label="Documents"
+      aria-label="Room documents"
       aria-hidden={!isOpen || undefined}
       inert={!isOpen ? '' : undefined}
     >
       <div className="sidebar-inner">
         <div className="workspace">
-          <span className="workspace-mark" aria-hidden="true">W</span>
+          <span className="workspace-mark" aria-hidden="true">
+            {(roomName || 'R').trim().charAt(0).toUpperCase() || 'R'}
+          </span>
           <div className="workspace-text">
-            <span className="workspace-name">Workspace</span>
-            <span className="workspace-meta">
-              {documents.length} document{documents.length === 1 ? '' : 's'} on this device
+            <TitleInput className="workspace-name workspace-rename" value={roomName} onCommit={onRenameRoom} label="Room name" />
+            <span className="workspace-meta" title={`Room ID: ${roomId}`}>
+              {documents.length} document{documents.length === 1 ? '' : 's'} · {roomId}
             </span>
           </div>
           {isDrawer && (
@@ -295,17 +278,9 @@ export function Sidebar({
               )}
             </Section>
           ) : (
-            <>
-              {favorites.length > 0 && (
-                <Section title="Favorites">{favorites.map((d) => <DocItem key={d.id} {...itemProps(d)} />)}</Section>
-              )}
-              {recent.length > 0 && (
-                <Section title="Recent">{recent.map((d) => <DocItem key={d.id} {...itemProps(d)} />)}</Section>
-              )}
-              <Section title="All documents" count={documents.length} action={addMenu}>
-                {documents.map((d) => <DocItem key={d.id} {...itemProps(d)} />)}
-              </Section>
-            </>
+            <Section title="Documents in this room" count={documents.length} action={addMenu}>
+              {documents.map((d) => <DocItem key={d.id} {...itemProps(d)} />)}
+            </Section>
           )}
         </div>
 
@@ -334,7 +309,7 @@ export function Sidebar({
           ) : (
             <button type="button" className="btn btn-ghost btn-block" onClick={() => setShowJoin(true)}>
               <LogIn size={15} strokeWidth={1.75} />
-              <span>Join existing room</span>
+              <span>Join another room</span>
             </button>
           )}
         </div>

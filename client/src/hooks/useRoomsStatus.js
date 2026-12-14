@@ -1,5 +1,5 @@
 // client/src/hooks/useRoomsStatus.js
-// Who is in each of the given rooms right now, for the home screen's "Live now".
+// Each room's name, document count and who is in it right now, for the home screen.
 // Opens its own socket that never joins a room (so this tab is not counted as
 // an editor) and asks the server with `rooms_status` every few seconds.
 import { useEffect, useRef, useState } from 'react';
@@ -7,11 +7,11 @@ import { useEffect, useRef, useState } from 'react';
 const REFRESH_MS = 5000;
 const RETRY_MS = 3000;
 
-export function useRoomsStatus(serverUrl, docIds) {
+export function useRoomsStatus(serverUrl, roomIds) {
   const [rooms, setRooms] = useState([]);
   const [online, setOnline] = useState(false);
-  const idsRef = useRef(docIds);
-  idsRef.current = docIds;
+  const idsRef = useRef(roomIds);
+  idsRef.current = roomIds;
 
   useEffect(() => {
     let ws = null;
@@ -21,7 +21,7 @@ export function useRoomsStatus(serverUrl, docIds) {
 
     const ask = () => {
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'rooms_status', docIds: idsRef.current }));
+        ws.send(JSON.stringify({ type: 'rooms_status', roomIds: idsRef.current }));
       }
     };
 

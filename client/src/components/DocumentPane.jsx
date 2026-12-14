@@ -54,6 +54,7 @@ function MarkdownPreview({ text }) {
 
 export function DocumentPane({
   docId,
+  roomId = docId, // the room holding this document (shown and copied in the header)
   docTitle,
   fileType,
   onRenameDoc,
@@ -335,7 +336,7 @@ export function DocumentPane({
   }, [docId]);
 
   const handleCopyId = async () => {
-    const ok = await onCopyId(docId);
+    const ok = await onCopyId(roomId);
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
@@ -375,7 +376,7 @@ export function DocumentPane({
           <div className="doc-meta">
             <button type="button" className="room-chip" onClick={handleCopyId} data-tip="Copy room ID">
               <span className="room-chip-label">Room</span>
-              <span className="room-chip-id">{docId}</span>
+              <span className="room-chip-id">{roomId}</span>
               {copied ? <Check size={12} /> : <Copy size={12} />}
             </button>
             <span className="doc-meta-text">

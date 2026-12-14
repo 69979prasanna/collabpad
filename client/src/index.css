@@ -2931,3 +2931,143 @@ button.doc-item-row:hover {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* ------------------------------------------------------------------ Rooms */
+
+.breadcrumb-room {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--text-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-rename {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}
+
+.room-loading,
+.room-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--bg-app);
+  color: var(--text-2);
+}
+
+.room-missing-card {
+  max-width: 420px;
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  text-align: center;
+}
+
+.room-missing-card h1 {
+  margin: 0 0 var(--space-2);
+  font-size: 20px;
+}
+
+.room-missing-card p {
+  margin: 0 0 var(--space-4);
+  color: var(--text-2);
+}
+
+@media (max-width: 760px) {
+  .breadcrumb-room {
+    display: none;
+  }
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) var(--space-5);
+}
+
+.new-room {
+  width: min(440px, calc(100vw - 32px));
+}
+
+.new-room-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.new-room-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.new-room-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.new-room-id {
+  font-family: var(--font-mono);
+}
+
+.new-room-hint {
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.new-room-hint.is-error,
+.new-room-error {
+  color: var(--danger);
+}
+
+.new-room-error {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.empty-room {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-room-card {
+  max-width: 440px;
+  padding: var(--space-8) var(--space-6);
+  text-align: center;
+}
+
+.empty-room-title {
+  margin: 0 0 var(--space-2);
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.empty-room-text,
+.empty-room-hint {
+  margin: 0 0 var(--space-5);
+  color: var(--text-2);
+}
+
+.empty-room-hint {
+  margin: var(--space-4) 0 0;
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.empty-room-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
