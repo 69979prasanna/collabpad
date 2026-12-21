@@ -227,7 +227,15 @@ export function Sidebar({
           <div className="workspace-text">
             <TitleInput className="workspace-name workspace-rename" value={roomName} onCommit={onRenameRoom} label="Room name" />
             <span className="workspace-meta" title={`Room ID: ${roomId}`}>
-              {documents.length} document{documents.length === 1 ? '' : 's'} · {roomId}
+              <span className="workspace-count">
+                {documents.length === 0
+                  ? 'No documents yet'
+                  : `${documents.length} document${documents.length === 1 ? '' : 's'}`}
+              </span>
+              <span className="workspace-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="workspace-id">{roomId}</span>
             </span>
           </div>
           {isDrawer && (
@@ -237,21 +245,23 @@ export function Sidebar({
           )}
         </div>
 
-        <div className="sidebar-actions">
-          <label className="search">
-            <Search size={14} className="search-icon" aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search documents"
-              aria-label="Search documents"
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setQuery('');
-              }}
-            />
-          </label>
-        </div>
+        {documents.length > 0 && (
+          <div className="sidebar-actions">
+            <label className="search">
+              <Search size={14} className="search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search documents"
+                aria-label="Search documents"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setQuery('');
+                }}
+              />
+            </label>
+          </div>
+        )}
 
         <input
           ref={fileInputRef}
@@ -279,7 +289,33 @@ export function Sidebar({
             </Section>
           ) : (
             <Section title="Documents in this room" count={documents.length} action={addMenu}>
-              {documents.map((d) => <DocItem key={d.id} {...itemProps(d)} />)}
+              {documents.length === 0 ? (
+                <li className="nav-empty nav-empty-room">
+                  <span>No documents in this room yet.</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm btn-block"
+                    onClick={() => {
+                      onCreateDoc();
+                      afterNavigate();
+                    }}
+                  >
+                    <FilePlus2 size={14} strokeWidth={1.9} />
+                    New document
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm btn-block"
+                    onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                    disabled={!!uploadingName}
+                  >
+                    <Upload size={14} strokeWidth={1.9} />
+                    Upload a file
+                  </button>
+                </li>
+              ) : (
+                documents.map((d) => <DocItem key={d.id} {...itemProps(d)} />)
+              )}
             </Section>
           )}
         </div>

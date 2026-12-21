@@ -688,13 +688,21 @@ test('New room asks for a name and id, and opens an empty room', async ({ page }
   await expect(page.getByLabel('Room name')).toHaveValue('Mine');
   await expect(page.getByText('This room has no documents yet')).toBeVisible();
   await expect(page.locator('.doc-item')).toHaveCount(0);
+  // Its sidebar says so too, offers to add one, and has nothing to search (#76)
+  const sidebar = page.getByRole('complementary', { name: 'Room documents' });
+  await expect(sidebar).toContainText('No documents yet');
+  await expect(sidebar).toContainText('No documents in this room yet.');
+  await expect(sidebar.getByRole('button', { name: 'New document' })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Upload a file' })).toBeVisible();
+  await expect(page.getByLabel('Search documents')).toHaveCount(0);
 
   // Uploading a file there makes it the room's first document
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: 'Upload a file' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Upload a file' }).click();
   await (await chooser).setFiles({ name: 'todo.md', mimeType: 'text/markdown', buffer: Buffer.from('- ship\n') });
   await expect(page.getByLabel('Code and text collaborative editor')).toHaveValue('- ship\n');
   await expect(page.locator('.doc-item-title')).toHaveText(['todo.md']);
+  await expect(page.getByLabel('Search documents')).toBeVisible();
 });
 
 test('a room holds several documents that everyone in it sees', async ({ browser }) => {
@@ -703,7 +711,7 @@ test('a room holds several documents that everyone in it sees', async ({ browser
     const page = await context.newPage();
     await page.goto('/');
     await newRoomFromHome(page, 'Launch');
-    await page.getByRole('button', { name: 'New document' }).click();
+    await page.getByRole('main').getByRole('button', { name: 'New document' }).click();
     await expect(page.getByLabel('Status: Connected')).toBeVisible();
     return { context, page, editor: page.getByLabel('Code and text collaborative editor') };
   })();
